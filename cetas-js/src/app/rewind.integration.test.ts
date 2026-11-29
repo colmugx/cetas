@@ -20,8 +20,11 @@ async function readRequestBody(body: unknown): Promise<string> {
 
 // Typed fakes cannot see the wire, so this suite drives the real MoonBit
 // bridge against a temp sessionsDir and asserts on the JSONL bytes on disk:
-// the metadata line survives, only the first `from_index` message lines
-// remain, and the kept lines are byte-identical to the original prefix.
+// only the first `from_index` message lines remain and the kept lines are
+// byte-identical to the original prefix. Line 0 is not byte-stable: posoco
+// recomputes `posoco.context_state` for the kept transcript on every rewind
+// and persists it through `SessionPort::checkpoint`, so the assertion is about
+// the messages, not the header.
 afterEach(async () => {
   for (const path of cleanup.splice(0)) {
     await rm(path, { recursive: true });
@@ -33,7 +36,7 @@ function jsonlLines(text: string): string[] {
 }
 
 describe("cetas_js_rewind wire format", () => {
-  test("truncates the session JSONL to the kept prefix byte-for-byte", async () => {
+  test("truncates the session JSONL to the kept message prefix", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "cetas-js-rewind-"));
     const home = await mkdtemp(join(tmpdir(), "cetas-js-rewind-home-"));
     const sessionsDir = await mkdtemp(join(tmpdir(), "cetas-js-rewind-sessions-"));
@@ -134,34 +137,59 @@ describe("cetas_js_rewind wire format", () => {
         const afterText = await Bun.file(sessionPath).text();
         const after = jsonlLines(afterText);
         expect(after).toHaveLength(5);
-        // Byte-for-byte: kept lines are the original prefix, nothing else.
-        expect(afterText).toBe(`${before.slice(0, 5).join("\n")}\n`);
+        // The kept message lines are the original prefix, byte-for-byte. The
+        // header is rewritten by posoco's rewind: it recomputes the context
+        // state for the kept transcript and checkpoints it
+        // (`rewind_metadata_checkpoint`), so `reading_message_count` shrinks
+        // with the transcript while the title stays.
+        const afterMetadata = JSON.parse(after[0]!) as {
+          "posoco.title"?: string;
+          "posoco.context_state"?: { reading_message_count?: number };
+        };
+        expect(afterMetadata["posoco.title"]).toBe("first question");
+        expect(afterMetadata["posoco.context_state"]?.reading_message_count).toBe(4);
+        expect(after.slice(1)).toEqual(before.slice(1, 5));
 
-        // An out-of-range index clamps to the message count: a full rewrite
-        // that still reproduces every line byte-for-byte.
+        // An out-of-range index clamps to the message count. The header moves
+        // again even though nothing is truncated: `context_version` is the core
+        // journal revision, so the recomputed header never matches the one on
+        // disk. No message line may move.
         const clamped = await cetas_js_rewind(agent, "rewind-session", 999);
         expect(JSON.parse(clamped)).toMatchObject({ ok: true });
-        const afterClampText = await Bun.file(sessionPath).text();
-        expect(afterClampText).toBe(afterText);
-        expect(jsonlLines(afterClampText)).toHaveLength(5);
+        const afterClamp = jsonlLines(await Bun.file(sessionPath).text());
+        expect(afterClamp).toHaveLength(5);
+        expect(afterClamp.slice(1)).toEqual(after.slice(1));
 
         // Storage-level failures ride the JSON envelope, not a rejection.
         const invalid = await cetas_js_rewind(agent, "..", 0);
         const invalidParsed = JSON.parse(invalid) as { ok: boolean; error?: string };
         expect(invalidParsed.ok).toBe(false);
+        // The id is rejected while the runtime loads the session for the
+        // rewind, so the category and the id travel, not the stage label: the
+        // runtime, not the store, decides which operation touches it first.
         expect(invalidParsed.error).toContain("SessionError::Load");
-        expect(invalidParsed.error).toContain("operation='truncate'");
+        expect(invalidParsed.error).toContain("session_id='..'");
 
         // The same live Agent must use the rewound transcript, not the
         // pre-rewind snapshot it had already loaded into memory.
         await cetas_js_run_turn_result(agent, "replacement question", "[]", "rewind-session", signal);
         expect(requests).toHaveLength(3);
         const replacementRequest = requests[2]!;
-        expect(replacementRequest).toContain("first question");
-        expect(replacementRequest).toContain("first reply");
-        expect(replacementRequest).toContain("replacement question");
-        expect(replacementRequest).not.toContain("follow-up");
-        expect(replacementRequest).not.toContain("second reply");
+        // Scope the assertion to the transcript: the system prompt and the
+        // static tool descriptions legitimately contain these words.
+        const replacementMessages = (
+          JSON.parse(replacementRequest) as {
+            messages: Array<{ role: string; content: unknown }>;
+          }
+        ).messages
+          .filter((message) => message.role !== "system")
+          .map((message) => JSON.stringify(message.content))
+          .join("\n");
+        expect(replacementMessages).toContain("first question");
+        expect(replacementMessages).toContain("first reply");
+        expect(replacementMessages).toContain("replacement question");
+        expect(replacementMessages).not.toContain("follow-up");
+        expect(replacementMessages).not.toContain("second reply");
 
         const replacementTranscript = await Bun.file(sessionPath).text();
         expect(replacementTranscript).toContain("replacement question");
