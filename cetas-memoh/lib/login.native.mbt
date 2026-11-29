@@ -27,6 +27,7 @@ fn memoh_api_key_factories(
     @kimi.KimiProvider(ctx~),
     @openai.OpenAIProvider(),
     @opencode_zen.OpenCodeZenProvider(ctx~),
+    @opencode_go.OpenCodeGoProvider(ctx~),
     @openrouter.OpenRouterApiKeyFactory(),
     @zai.ZaiProvider(ctx~),
     @zai_coding_plan.ZaiCodingPlanProvider(ctx~),
@@ -46,7 +47,11 @@ fn memoh_oauth_factories(
   ctx : @devkit.ExtContext,
   device_id~ : String = "",
 ) -> Array[&@llm.OAuthFactory] {
-  [@kimi.KimiProvider(ctx~, device_id~), @openai.OpenAIProvider()]
+  [
+    @kimi.KimiProvider(ctx~, device_id~),
+    @openai.OpenAIProvider(),
+    @opencode_go.OpenCodeGoProvider(ctx~),
+  ]
 }
 
 ///|

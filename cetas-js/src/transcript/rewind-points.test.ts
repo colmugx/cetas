@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { listRewindPoints, readUserMessage } from "./rewind-points.ts";
+import { listRewindPoints, readUserMessage, rewindMessageIndex } from "./rewind-points.ts";
 import { parseSessionReplay } from "./replay.ts";
 
 const META = JSON.stringify({ format: "cetas-session", version: 1 });
@@ -204,4 +204,13 @@ describe("readUserMessage", () => {
     ].join("\n");
     expect(readUserMessage(jsonl, 0)).toBe("");
   });
+});
+
+
+test("rewind targets retain physical display addresses but count only messages in storage", () => {
+  const jsonl = ["", META, userMsg("first"), " \t\r", assistantMsg("answer"), "", userMsg("target")].join("\n");
+  const target = listRewindPoints(jsonl)[1]!;
+  expect(target).toEqual({ messageIndex: 5, preview: "target" });
+  expect(rewindMessageIndex(jsonl, target.messageIndex)).toBe(2);
+  expect(rewindMessageIndex(jsonl, 2)).toBeNull();
 });

@@ -67,6 +67,6 @@ import {
   "colmugx/posoco-ext-kind@0.1.0",
   "colmugx/posoco-kit-subagent@0.1.1",
   "colmugx/posoco-kit-model-management@0.1.0",
-  "colmugx/posoco-ext-board@0.1.0",
+  "colmugx/posoco-ext-agileteam@0.1.0",
   "posoco/kit-events@0.1.0",
 }

@@ -2564,6 +2564,8 @@ async test "different sessions still run their turns in parallel" {
       },
       allow_failure=true,
     )
+    // The model fixture assigns replies in entry order; filesystem I/O does not.
+    tk_wait_parked(model, 0)
     let task_b = group.spawn(
       () => {
         host.handle_prompt(fake_acp_context(client_b), {

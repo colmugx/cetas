@@ -16,6 +16,8 @@ members = [
   "./extension/posoco-ext-astgrep",
   "./extension/posoco-ext-bash",
   "./extension/posoco-ext-board",
+  "./extension/posoco-ext-agileteam",
+  "./extension/posoco-ext-team",
   "./extension/posoco-ext-context",
   "./extension/posoco-ext-credentials",
   "./extension/posoco-ext-deepseek",

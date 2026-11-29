@@ -51,6 +51,7 @@ import { parseSessionReplay, type ReplayItem } from "../src/transcript/replay.ts
 import {
   listRewindPoints,
   readUserMessage,
+  rewindMessageIndex,
   type RewindPoint,
 } from "../src/transcript/rewind-points.ts";
 import {
@@ -3060,7 +3061,7 @@ export class TerminalShell {
             // Capture the full prompt before the rewind deletes it; the lock
             // held across the picker window keeps the file frozen meanwhile.
             point,
-            readUserMessage(jsonl, point.messageIndex) ?? "",
+            jsonl,
           ),
         () => this.commandLock.release(),
       );
@@ -3070,9 +3071,12 @@ export class TerminalShell {
     }
   }
 
-  private async applyRewind(point: RewindPoint, prompt: string): Promise<void> {
+  private async applyRewind(point: RewindPoint, snapshot: string): Promise<void> {
     try {
-      await this.requireApp().rewind(this.sessionId, point.messageIndex);
+      const index = rewindMessageIndex(snapshot, point.messageIndex);
+      if (index === null) throw new Error("invalid rewind address");
+      const prompt = readUserMessage(snapshot, point.messageIndex) ?? "";
+      await this.requireApp().rewind(this.sessionId, index);
       this.transcript.clear();
       this.virtualTranscript?.reset();
       this.addTranscriptChild(

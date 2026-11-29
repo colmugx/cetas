@@ -1,20 +1,15 @@
 /**
  * Rewind-point enumeration over a persisted session transcript.
  *
- * The on-disk format is posoco-ext-fs-session's JSONL: physical line 0 is
- * the metadata object and every line after it is one message, so physical
- * line i (i >= 1) addresses `messages[i - 1]` in the loaded session.
- * Addressing MUST advance by physical line — blank and malformed lines are
- * skipped as rewind points but still occupy their slot; counting only the
- * successfully parsed lines would misalign every index after a skipped
- * line and make the host truncate the wrong message.
+ * Picker addresses are physical line numbers minus one. The Agent counts
+ * decoded messages instead, so convert the selected address before rewinding.
  */
 
 import { isSyntheticUserText } from "./replay.ts";
 import { isRecord, textOfContent, type MessageContent } from "./message-content.ts";
 
 export interface RewindPoint {
-  /** Index into the session's `messages` array (physical line minus the metadata header). */
+  /** Physical line index minus one. */
   messageIndex: number;
   /** Flat single-line preview of the message text, image-only rows marked "(image)". */
   preview: string;
@@ -74,4 +69,18 @@ export function listRewindPoints(source: RewindSource): RewindPoint[] {
     points.push({ messageIndex: i - 1, preview });
   }
   return points;
+}
+
+/** Convert a selected physical address to the Agent's decoded message index. */
+export function rewindMessageIndex(source: RewindSource, messageIndex: number): number | null {
+  const lines = typeof source === "string" ? source.split("\n") : source;
+  const target = lines[messageIndex + 1];
+  if (messageIndex < 0 || target === undefined || readUserContent(target) === undefined) {
+    return null;
+  }
+  let index = -1;
+  for (let i = 0; i <= messageIndex; i++) {
+    if (/[^ \t\r]/.test(lines[i]!)) index++;
+  }
+  return index < 0 ? null : index;
 }

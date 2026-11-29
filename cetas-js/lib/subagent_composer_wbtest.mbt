@@ -267,7 +267,11 @@ async test "child checkpoints append messages and persist metadata together" {
     assert_eq(loaded.messages, [first, second])
     assert_eq(loaded.metadata.get("ticket"), Some(Json::string("t1")))
     let port : &@posoco.SessionPort = store
-    port.checkpoint(id, { from_index: 2, messages: [], metadata: Some(Map([])), })
+    port.checkpoint(id, {
+      from_index: 2,
+      messages: [],
+      metadata: Some(Map([])),
+    })
     let updated = store.load(id)
     assert_eq(updated.messages, [first, second])
     assert_eq(updated.metadata.get("ticket"), None)

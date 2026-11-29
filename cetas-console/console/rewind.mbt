@@ -10,14 +10,7 @@ fn rewind_error(message : String) -> Json {
 fn fs_rewind_indices(
   jsonl : String,
 ) -> Map[Int32, Int32] raise @posoco.SessionError {
-  // An unterminated blank tail must not let the codec recover away the
-  // preceding nonblank line: that line was already newline-terminated.
-  let journal = match jsonl.rev_split_once("\n") {
-    Some((_, tail)) if !tail.is_empty() && tail.trim(chars=" \t\r").is_empty() =>
-      jsonl + "\n"
-    _ => jsonl
-  }
-  let message_count = match @fs_session.session_from_jsonl(journal) {
+  let message_count = match @fs_session.session_from_jsonl(jsonl) {
     Ok(session) => session.messages.length()
     Err(error) => raise error
   }

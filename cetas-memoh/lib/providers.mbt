@@ -40,6 +40,7 @@ fn static_provider_factories(
   let kimi = @kimi.KimiProvider(ctx~)
   let openai = @openai.OpenAIProvider()
   let opencode = @opencode_zen.OpenCodeZenProvider(ctx~)
+  let opencode_go = @opencode_go.OpenCodeGoProvider(ctx~)
   let openrouter = @openrouter.OpenRouterProvider(ctx~)
   let zai = @zai.ZaiProvider(ctx~)
   let zai_coding_plan = @zai_coding_plan.ZaiCodingPlanProvider(ctx~)
@@ -48,6 +49,7 @@ fn static_provider_factories(
     kimi as &@llm.ProviderFactory,
     openai as &@llm.ProviderFactory,
     opencode as &@llm.ProviderFactory,
+    opencode_go as &@llm.ProviderFactory,
     openrouter as &@llm.ProviderFactory,
     zai as &@llm.ProviderFactory,
     zai_coding_plan as &@llm.ProviderFactory,

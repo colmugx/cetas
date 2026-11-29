@@ -6,11 +6,16 @@ test "Memoh login candidates use only registered provider capabilities" {
   assert_true(ids.contains("kimi"))
   assert_true(ids.contains("deepseek"))
   assert_true(ids.contains("zai"))
+  // The Go subscription plane is a separate gateway from Zen: a Zen key is
+  // refused by the Go usage endpoint, so it must offer its own credentials.
+  assert_true(ids.contains("opencode-go"))
   for option in choices {
     assert_true(
       option.methods.contains("api_key") || option.methods.contains("oauth"),
     )
-    if option.id == "kimi" || option.id == "openai" {
+    if option.id == "kimi" ||
+      option.id == "openai" ||
+      option.id == "opencode-go" {
       assert_true(option.methods.contains("oauth"))
       assert_true(option.methods.contains("api_key"))
     }
