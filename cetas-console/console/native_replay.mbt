@@ -385,8 +385,7 @@ priv enum NativeReplayBlock {
 }
 
 ///|
-/// One parsed message line, projected with the same field rules the shared
-/// `transcript_json` projection applies to loaded `@kernel.Message` values.
+/// One parsed message line and its projected transcript blocks.
 priv struct NativeReplayMessage {
   role : String
   text : String
@@ -463,6 +462,22 @@ fn replay_contains_text(content : Array[@kernel.Content]) -> Bool {
 }
 
 ///|
+/// Test the prefix of the joined user text without allocating it in the index
+/// pass. Text blocks are separated by newlines, so the lead must be wholly in
+/// the first non-whitespace text block.
+fn replay_is_memory_inbound(content : Array[@kernel.Content]) -> Bool {
+  for block in content {
+    if block is @kernel.Content::Text(text) {
+      let trimmed = text.trim_start()
+      if !trimmed.is_empty() {
+        return trimmed.has_prefix(@posoco.MEMORY_INBOUND_LEAD)
+      }
+    }
+  }
+  false
+}
+
+///|
 /// Parse one tool-call array with the disk compatibility rules
 /// (`id` or `call_id`, `name`, `arguments`) the fs-session reader applies.
 fn replay_tool_calls(value : Json?) -> Result[Array[@kernel.ToolCall], String] {
@@ -506,9 +521,8 @@ fn replay_tool_calls(value : Json?) -> Result[Array[@kernel.ToolCall], String] {
 }
 
 ///|
-/// Project one parsed message line. This mirrors the field rules of
-/// `transcript_json` in `transcript.mbt` (the replay oracle) but consumes the
-/// persisted disk shape directly.
+/// Project one parsed message line from the persisted disk shape. This
+/// mirrors `transcript_json` except that MemoryPort recall is not user speech.
 fn replay_parse_message(json : Json) -> Result[NativeReplayMessage, String] {
   let fields = match json {
     Json::Object(fields) => fields
@@ -531,7 +545,8 @@ fn replay_parse_message(json : Json) -> Result[NativeReplayMessage, String] {
       Ok({ role, text: "", blocks: [], call_id: "", is_error: false, })
     "user" => {
       let text = replay_content_text(content)
-      let blocks : Array[NativeReplayBlock] = if text == "" {
+      let blocks : Array[NativeReplayBlock] = if text == "" ||
+        replay_is_memory_inbound(content) {
         []
       } else {
         [NativeReplayBlock::Text(kind="user", text~)]
@@ -643,7 +658,12 @@ fn replay_block_count(json : Json) -> Result[Int32, String] {
   }
   match role {
     "system" => Ok(0)
-    "user" => if replay_contains_text(content) { Ok(1) } else { Ok(0) }
+    "user" =>
+      if replay_contains_text(content) && !replay_is_memory_inbound(content) {
+        Ok(1)
+      } else {
+        Ok(0)
+      }
     "assistant" => {
       let calls = match replay_tool_calls(fields.get("tool_calls")) {
         Ok(calls) => calls

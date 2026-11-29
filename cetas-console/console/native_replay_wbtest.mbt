@@ -1,8 +1,7 @@
 ///|
 /// Whitebox tests for the bounded native replay boundary. The oracle is the
-/// shared `transcript_json` projection in `transcript.mbt`: any item a page
-/// returns must be exactly the item the whole-session replay would produce
-/// (plus the absolute `index` field the paged surface adds).
+/// shared `transcript_json` projection in `transcript.mbt` for ordinary
+/// messages (plus the absolute `index` field the paged surface adds).
 /// Native-only bounded replay tests.
 
 ///|
@@ -229,6 +228,42 @@ async test "replay page items match the transcript_json oracle" {
   }
   // There is no page after the last item.
   assert_true(replay_test_field(page, "next") is Json::Null)
+  replay_test_teardown(root)
+}
+
+///|
+async test "native replay skips MemoryPort recall in the index and pages" {
+  let root = @fs.tmpdir(prefix="cetas-replay-recall-")
+  let id = "s-recall"
+  let prompt = "Recalled memory can be useful, right?"
+  let session : @posoco_types.Session = {
+    messages: [
+      @kernel.Message::UserMessage(content=[@kernel.Content::Text("hello")]),
+      @kernel.Message::UserMessage(content=[
+        @kernel.Content::Text(
+          "  " + @posoco.MEMORY_INBOUND_LEAD + "\n\nrecalled text",
+        ),
+      ]),
+      @kernel.Message::UserMessage(content=[@kernel.Content::Text(prompt)]),
+    ],
+    metadata: Map([]),
+  }
+  let path = replay_test_save(root, id, session)
+  let cache = NativeReplayCache::new()
+  let page = native_replay_page_json(cache, id, path, "", 0, 10, 0)
+  assert_eq(replay_test_error(page), "")
+  assert_eq(replay_test_int(page, "total"), 2)
+  let items = replay_test_items(page)
+  assert_eq(items.length(), 2)
+  assert_eq(replay_test_string(items[0], "text"), "hello")
+  assert_eq(replay_test_string(items[1], "text"), prompt)
+  let index = native_replay_index_json(cache, id, path, 1, 1)
+  assert_eq(replay_test_error(index), "")
+  assert_eq(replay_test_int(index, "total"), 2)
+  let tail = replay_test_items(index)
+  assert_eq(tail.length(), 1)
+  assert_eq(replay_test_int(tail[0], "index"), 1)
+  assert_eq(replay_test_string(tail[0], "turnId"), "r-2")
   replay_test_teardown(root)
 }
 
