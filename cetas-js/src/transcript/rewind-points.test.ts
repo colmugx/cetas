@@ -41,6 +41,22 @@ describe("rewind point enumeration", () => {
     ]);
   });
 
+  test("MemoryPort recall is neither user speech nor a rewind target", () => {
+    // Posoco's MEMORY_INBOUND_LEAD, followed by provider content.
+    const lead = "Recalled memory for this session may be stale or incomplete; verify against the current conversation before relying on it.";
+    const prompt = "Recalled memory can be useful, right?";
+    const jsonl = [META, userMsg(`  ${lead}\n\nrecalled text`), userMsg(prompt)].join("\n");
+
+    expect(parseSessionReplay(jsonl)).toEqual([
+      { kind: "user", text: prompt, hasImage: false },
+    ]);
+    expect(listRewindPoints(jsonl)).toEqual([
+      { messageIndex: 1, preview: prompt },
+    ]);
+    expect(readUserMessage(jsonl, 0)).toBeNull();
+    expect(readUserMessage(jsonl, 1)).toBe(prompt);
+  });
+
   test("collects user messages in order across mixed roles", () => {
     const jsonl = [
       META,

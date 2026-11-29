@@ -162,6 +162,22 @@ test "synthetic user context occupies addresses but is not rewindable" {
 }
 
 ///|
+test "MemoryPort recall is not a persisted rewind target" {
+  let prompt = "Recalled memory can be useful, right?"
+  let jsonl = [
+    rewind_points_meta(),
+    rewind_points_user("  " + @posoco.MEMORY_INBOUND_LEAD + "\n\nrecalled text"),
+    rewind_points_user(prompt),
+  ].join("\n")
+  let points = list_persisted_rewind_points(jsonl)
+  assert_eq(points.length(), 1)
+  assert_eq(points[0].message_index, 1)
+  assert_eq(points[0].preview, prompt)
+  assert_eq(read_persisted_rewind_user_message(jsonl, 0), None)
+  assert_eq(read_persisted_rewind_user_message(jsonl, 1), Some(prompt))
+}
+
+///|
 test "persisted rewind user refill uses the same physical address space" {
   let image_only = Json::object(
     Map::from_array([

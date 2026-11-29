@@ -32,17 +32,16 @@ export type ReplayItem =
 
 
 // Machine-injected context, not user speech. Shapes that reach the disk as
-// role:"user" records: posoco-devkit context envelopes that PipelineHook /
-// MemoryPort extensions push before each model call (`<permission-context …>`,
+// role:"user" records: posoco-devkit context envelopes (`<permission-context …>`,
 // `<lazytools-context …>`, `<nmem-context …>`, …), posoco's session-opening
-// memory composite, whose "## Memory" lead line wraps the provider envelope,
-// and the core wakeup envelope (`[posoco-wakeup tag=… …]`) that admits an
-// extension-requested turn. Rendering any of these as user speech would show
-// the user "sending" text they never typed. Devkit envelopes and the memory
-// lead are skipped on replay; the wakeup envelope is displayed, but as the
-// environment signal it is — hosts render `wakeup` items distinctly.
+// MemoryPort recall (or the legacy "## Memory" lead), and the core wakeup
+// envelope (`[posoco-wakeup tag=… …]`) that admits an extension-requested turn.
+// Context and recall are skipped; wakeup is displayed as an environment signal.
 const ENVELOPE_PREFIX = /^<[A-Za-z][A-Za-z0-9-]*-context(?=[\s>])/;
-const MEMORY_LEAD = /^##\s+Memory\b/;
+const LEGACY_MEMORY_LEAD = /^##\s+Memory\b/;
+// Keep in sync with posoco's MEMORY_INBOUND_LEAD.
+const MEMORY_INBOUND_LEAD =
+  "Recalled memory for this session may be stale or incomplete; verify against the current conversation before relying on it.";
 const WAKEUP_ENVELOPE = /^\[posoco-wakeup(?=[ \]])/;
 
 export function isWakeupEnvelopeText(text: string): boolean {
@@ -53,7 +52,8 @@ export function isSyntheticUserText(text: string): boolean {
   const trimmed = text.trimStart();
   return (
     ENVELOPE_PREFIX.test(trimmed) ||
-    MEMORY_LEAD.test(trimmed) ||
+    LEGACY_MEMORY_LEAD.test(trimmed) ||
+    trimmed.startsWith(MEMORY_INBOUND_LEAD) ||
     isWakeupEnvelopeText(trimmed)
   );
 }

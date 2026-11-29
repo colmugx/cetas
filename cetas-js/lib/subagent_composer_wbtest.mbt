@@ -242,3 +242,34 @@ async test "durable child session store survives a new store instance and clears
   }
   assert_eq(cleared.messages.length(), 0)
 }
+
+///|
+async test "child checkpoints append messages and persist metadata together" {
+  let directory = @board_fixtures.temporary_directory()
+  defer @board_fixtures.cleanup(directory)
+  let root = directory + "/sessions"
+  let durable = CetasChildSessionStore::with_root(root)
+  let memory = CetasChildSessionStore()
+  let id = "ticket-checkpoint"
+  let first = @tk.tk_user_msg("first")
+  let second = @tk.tk_user_msg("second")
+  for store in [durable, memory] {
+    let port : &@posoco.SessionPort = store
+    port.checkpoint(id, {
+      from_index: 0,
+      messages: [first],
+      metadata: Some({ "ticket": Json::string("t1") }),
+    })
+    port.checkpoint(id, { from_index: 1, messages: [second], metadata: None, })
+  }
+  for store in [CetasChildSessionStore::with_root(root), memory] {
+    let loaded = store.load(id)
+    assert_eq(loaded.messages, [first, second])
+    assert_eq(loaded.metadata.get("ticket"), Some(Json::string("t1")))
+    let port : &@posoco.SessionPort = store
+    port.checkpoint(id, { from_index: 2, messages: [], metadata: Some(Map([])), })
+    let updated = store.load(id)
+    assert_eq(updated.messages, [first, second])
+    assert_eq(updated.metadata.get("ticket"), None)
+  }
+}

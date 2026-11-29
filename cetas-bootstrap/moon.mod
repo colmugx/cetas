@@ -13,6 +13,6 @@ description = "Portable pre-runtime authentication and trusted terminal primitiv
 supported_targets = "+native +wasm"
 
 import {
-  "colmugx/posoco@0.26.0",
+  "colmugx/posoco@0.27.0",
   "posoco/ext-oauth@0.1.0",
 }

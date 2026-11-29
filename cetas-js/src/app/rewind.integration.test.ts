@@ -38,8 +38,8 @@ describe("cetas_js_rewind wire format", () => {
     const home = await mkdtemp(join(tmpdir(), "cetas-js-rewind-home-"));
     const sessionsDir = await mkdtemp(join(tmpdir(), "cetas-js-rewind-sessions-"));
     cleanup.push(cwd, home, sessionsDir);
-    const replies = ["first reply", "second reply"];
-    let requestCount = 0;
+    const replies = ["first reply", "second reply", "replacement reply"];
+    const requests: string[] = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input, init) => {
       // Only the model endpoint is scripted; other extensions sharing
@@ -50,9 +50,8 @@ describe("cetas_js_rewind wire format", () => {
       if (init?.body === undefined || init.body === null) {
         throw new Error("model request body is required");
       }
-      await readRequestBody(init.body);
-      const reply = replies[requestCount];
-      requestCount += 1;
+      const reply = replies[requests.length];
+      requests.push(await readRequestBody(init.body));
       if (reply === undefined) {
         throw new Error("model received more requests than scripted");
       }
@@ -152,6 +151,23 @@ describe("cetas_js_rewind wire format", () => {
         expect(invalidParsed.ok).toBe(false);
         expect(invalidParsed.error).toContain("SessionError::Load");
         expect(invalidParsed.error).toContain("operation='truncate'");
+
+        // The same live Agent must use the rewound transcript, not the
+        // pre-rewind snapshot it had already loaded into memory.
+        await cetas_js_run_turn_result(agent, "replacement question", "[]", "rewind-session", signal);
+        expect(requests).toHaveLength(3);
+        const replacementRequest = requests[2]!;
+        expect(replacementRequest).toContain("first question");
+        expect(replacementRequest).toContain("first reply");
+        expect(replacementRequest).toContain("replacement question");
+        expect(replacementRequest).not.toContain("follow-up");
+        expect(replacementRequest).not.toContain("second reply");
+
+        const replacementTranscript = await Bun.file(sessionPath).text();
+        expect(replacementTranscript).toContain("replacement question");
+        expect(replacementTranscript).toContain("replacement reply");
+        expect(replacementTranscript).not.toContain("follow-up");
+        expect(replacementTranscript).not.toContain("second reply");
       } finally {
         await cetas_js_shutdown(agent);
       }

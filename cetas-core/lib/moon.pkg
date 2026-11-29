@@ -33,6 +33,12 @@ import {
   "posoco/devkit/testkit" @tk,
 } for "wbtest"
 
+#cfg(target = "native")
+import {
+  "colmugx/posoco-ext-mcp" @mcp,
+  "moonbitlang/core/async/fs",
+} for "wbtest"
+
 supported_targets = "+native +js +wasm"
 
 // The rate-limit guard and its recovery runtime (posoco) live on the
@@ -40,5 +46,12 @@ supported_targets = "+native +js +wasm"
 // `moonbitlang/core/async` task group for the session lifetime.
 
 options(
-  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/fs",
+  ],
+  targets: {
+    "memory_port_e2e_wbtest.mbt": [ "native" ],
+    "fs_session_agent_wbtest.mbt": [ "native" ],
+  },
 )

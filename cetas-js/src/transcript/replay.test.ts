@@ -139,7 +139,7 @@ describe("session replay parser", () => {
   test("skips injected context envelopes but keeps real user messages", () => {
     // Shape observed on disk: posoco-ext-permission pushes a per-turn
     // <permission-context> user record right after the user's own message,
-    // nowledge-mem's memory composite rides a "## Memory" lead line, and
+    // legacy memory composites ride a "## Memory" lead line, and
     // other devkit envelopes (<lazytools-context>, <nmem-context>) follow
     // the same <ns-context> convention.
     const lines = [

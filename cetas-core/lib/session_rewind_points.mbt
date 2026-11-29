@@ -88,6 +88,9 @@ fn rewind_preview(text : String, has_image : Bool) -> String {
 /// targets. Mirrors cetas-js replay/rewind filtering.
 fn synthetic_rewind_user_text(text : String) -> Bool {
   let trimmed = text.trim_start().to_owned()
+  if trimmed.has_prefix(@posoco.MEMORY_INBOUND_LEAD) {
+    return true
+  }
   if trimmed.has_prefix("##") {
     let tail = trimmed[2:].to_owned().trim_start().to_owned()
     if tail == "Memory" {

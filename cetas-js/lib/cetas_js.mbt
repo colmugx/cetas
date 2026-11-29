@@ -2091,12 +2091,27 @@ pub fn cetas_js_runtime_create_agent(
             let protected_names = [
               for def in base_defs => Json::string(def.name.to_string())
             ]
+            let core_tool_names : Array[String] = []
+            if store.supports_search() {
+              core_tool_names.push("session_search")
+              core_tool_names.push("session_read")
+            }
+            if exts.any(ext => !ext.manifest().memory.is_empty()) {
+              core_tool_names.push("memory_search")
+              core_tool_names.push("memory_add")
+            }
+            for name in core_tool_names {
+              protected_names.push(Json::string(name))
+            }
             @pi.pi_adaptor_set_hidden_tools_json(
               pi,
               Json::array(protected_names).stringify(),
             )
             exts.push(pi as &@posoco.Extension)
             let tool_catalog = build_tool_catalog(exts)
+            for name in core_tool_names {
+              tool_catalog[name] = "posoco.core"
+            }
             // The JS FFI seam carries a plain Int (no optional arguments); the
             // bridge convention is `<= 0` = unbounded.
             let max_tool_rounds : Int32? = if runtime.config.max_tool_rounds <=
@@ -2925,11 +2940,7 @@ pub fn cetas_js_rewind(
 ) -> @js_async.Promise[String] {
   @js_async.Promise::from_async() <| () => {
     let outcome : Result[Unit, Error] = Ok(
-      @cetas_core.rewind_session(
-        handle.store as &@posoco.SessionPort,
-        session_id,
-        from_index,
-      ),
+      ignore(handle.agent.rewind_session(session_id, from_index)),
     ) catch {
       err => Err(err)
     }

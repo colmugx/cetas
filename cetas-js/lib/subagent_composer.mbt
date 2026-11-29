@@ -139,6 +139,28 @@ impl @posoco.SessionPort for CetasChildSessionStore with fn append_messages(
 }
 
 ///|
+impl @posoco.SessionPort for CetasChildSessionStore with fn checkpoint(
+  self,
+  id : String,
+  checkpoint : @posoco.SessionCheckpoint,
+) -> Unit raise @posoco.SessionError {
+  match self.durable {
+    Some(store) => store.checkpoint(id, checkpoint)
+    None => {
+      let session = self.load(id)
+      for message in checkpoint.messages {
+        session.messages.push(message)
+      }
+      let port : &@posoco.SessionPort = self
+      port.save(id, {
+        ..session,
+        metadata: checkpoint.metadata.unwrap_or(session.metadata),
+      })
+    }
+  }
+}
+
+///|
 impl @posoco.SessionPort for CetasChildSessionStore with fn truncate(
   self,
   id : String,
