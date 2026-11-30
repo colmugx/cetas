@@ -19,5 +19,5 @@ import {
   "colmugx/cetas-console@0.1.0",
   "colmugx/cetas-core@0.2.0",
   "colmugx/posoco-ext-workspace@0.1.0",
-  "moonbitlang/moonback@0.8.5",
+  "moonbitlang/moonback@0.8.11",
 }
