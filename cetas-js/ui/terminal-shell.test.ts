@@ -22,7 +22,6 @@ import {
   TerminalShell,
 } from "./terminal-shell.ts";
 import { closeWorkflowBoard } from "./workflow-board-server.ts";
-import { BridgeError, sessionNotComposed } from "../../extension/posoco-ext-session-bridge/ts/bridge.ts";
 import {
   BOARD_ACTIVATION_NOTE,
   CetasApplication,
@@ -608,73 +607,6 @@ describe("isAbortError", () => {
   });
 });
 
-describe("local two-terminal Session observer presentation", () => {
-  test("Go Owner's working snapshot and live deltas render in the Bun terminal without creating a writer", async () => {
-    const { shell } = makeShell();
-    let closed = false;
-    const viewer = {
-      snapshot: {
-        type: "session.snapshot", session_id: "shared-owner-session",
-        runtime_epoch: "go-epoch", cursor: 3, high_water_cursor: 3, busy: true,
-      },
-      owner: { instanceID: "go-owner", runtimeEpoch: "go-epoch" },
-      events: async function* () {
-        // Keep the owner connection alive until the test closes it. This
-        // checks the actual shell's reducer, not only bridge wire framing.
-        await new Promise<void>(() => {});
-      },
-      close: () => { closed = true; },
-    };
-    (shell as any).joinForeignSession("shared-owner-session", viewer);
-    const status = (shell as any).statusWrapper.render(80).join("\n");
-    expect(status).toContain("owner working");
-    (shell as any).applyForeignEvent({
-      type: "assistant.text_delta", session_id: "shared-owner-session",
-      runtime_epoch: "go-epoch", cursor: 4, cursor_advance: true,
-      delta: "text from first Go terminal",
-    });
-    (shell as any).applyForeignEvent({
-      type: "turn.completed", session_id: "shared-owner-session",
-      runtime_epoch: "go-epoch", cursor: 5, cursor_advance: true,
-    });
-    expect((shell as any).transcript.render(160).join("\n")).toContain("text from first Go terminal");
-    await expect(shell.submit("this must never start a second turn")).rejects.toThrow("read-only");
-    (shell as any).leaveForeignSession();
-    expect(closed).toBe(true);
-  });
-
-  test("a Bun viewer already attached idle sees owner turn start immediately", () => {
-    const { shell } = makeShell();
-    (shell as any).applyForeignEvent({
-      type: "turn.started", session_id: "shared-owner-session",
-      runtime_epoch: "go-epoch", cursor: 1, cursor_advance: true,
-    });
-    expect((shell as any).statusWrapper.render(80).join("\n")).toContain("owner working");
-  });
-
-  test("an owner that never composed the picked Session falls back to local resume", async () => {
-    const { shell } = makeShell();
-    (shell as any).observeSession = async () => {
-      throw new BridgeError("Session is not composed in this Runtime", sessionNotComposed);
-    };
-    const resumed: string[] = [];
-    (shell as any).resumeSession = (id: string) => { resumed.push(id); };
-    await (shell as any).chooseSessionEntry({ id: "unowned-session", inCurrentFolder: true });
-    expect(resumed).toEqual(["unowned-session"]);
-  });
-
-  test("any other owner rejection still fails closed without a local writer", async () => {
-    const { shell } = makeShell();
-    (shell as any).observeSession = async () => {
-      throw new Error("bridge exploded");
-    };
-    const resumed: string[] = [];
-    (shell as any).resumeSession = (id: string) => { resumed.push(id); };
-    await (shell as any).chooseSessionEntry({ id: "unowned-session", inCurrentFolder: true });
-    expect(resumed).toEqual([]);
-    expect((shell as any).transcript.render(200).join("\n")).toContain("cannot safely attach");
-  });
-});
 
 describe("operation lifecycle wire events", () => {
   function transcriptOf(shell: TerminalShell): string {

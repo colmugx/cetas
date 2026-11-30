@@ -64,7 +64,6 @@ import {
   type ImageAttachment,
 } from "../src/app/image-attachments.ts";
 import { EventRouter } from "../src/controllers/event-router.ts";
-import { BridgeError, sessionNotComposed, type SessionViewer, type SessionEvent } from "../../extension/posoco-ext-session-bridge/ts/bridge.ts";
 import { SubagentActivityStore } from "../src/controllers/subagent-activity.ts";
 import { BoardActivityStore } from "../src/controllers/board-activity.ts";
 import { WakeupActivityStore } from "../src/controllers/wakeup-activity.ts";
@@ -219,10 +218,6 @@ export interface TerminalShellOptions {
    * wrong directory.
    */
   switchProject?: (cwd: string) => Promise<ProjectSwitch>;
-  /** Optional, host-verified read-only attachment to a foreign local owner. */
-  observeSession?: (sessionID: string) => Promise<SessionViewer | undefined>;
-  /** The elected Bun owner publishes existing Agent observer frames verbatim. */
-  onLocalOwnerEvent?: (eventJSON: string, parsed: { readonly value: unknown }) => void;
 }
 
 /** Result of a host-owned project switch (see `TerminalShellOptions`). */
@@ -286,11 +281,6 @@ export class TerminalShell {
   private readonly onExit: (code: number) => void;
   private readonly openBoardUrl?: (url: string) => void;
   private readonly switchProject?: (cwd: string) => Promise<ProjectSwitch>;
-  private readonly observeSession?: (sessionID: string) => Promise<SessionViewer | undefined>;
-  private readonly onLocalOwnerEvent?: (eventJSON: string, parsed: { readonly value: unknown }) => void;
-  private remoteView?: SessionViewer;
-  // Remains set after a remote disconnect: socket loss is not a write lease.
-  private foreignSessionID?: string;
   private readonly updateOverlay: UpdateOverlay;
   private readonly updateWorkflow: UpdateWorkflow;
   /** Set by "Update now"; exit() runs it after teardown instead of onExit. */
@@ -442,8 +432,6 @@ export class TerminalShell {
     });
     this.sessionId = options.initialSessionId;
     this.switchProject = options.switchProject;
-    this.observeSession = options.observeSession;
-    this.onLocalOwnerEvent = options.onLocalOwnerEvent;
     this.onExit = options.onExit ?? (() => {});
     this.openBoardUrl = options.openBoardUrl;
     this.forceExitDelayMs = options.forceExitDelayMs ?? 10_000;
@@ -451,7 +439,6 @@ export class TerminalShell {
       observerCallback: (eventJson, parsed) => {
         if (!this.hostFaultStopped) {
           const payload = parsed ?? { value: parseObserverJson(eventJson) };
-          this.onLocalOwnerEvent?.(eventJson, payload);
           this.handleObserverEvent(eventJson, payload);
         }
       },
@@ -745,9 +732,6 @@ export class TerminalShell {
     if (this.hostFaultStopped) throw new Error("host stopped after a fatal fault");
     const trimmed = prompt.trim();
     const commandId = trimmed.startsWith("/") ? trimmed.slice(1).split(/\s/, 1)[0]! : "";
-    if (this.foreignSessionID !== undefined && commandId !== "sessions" && commandId !== "session" && commandId !== "new") {
-      throw new Error("Session belongs to another runtime: read-only observation; use /sessions or /new");
-    }
     if (this.commandBusy && !isBoardWorkflowControl(commandId)) {
       throw new Error("editor submitted while a command is running");
     }
@@ -982,7 +966,6 @@ export class TerminalShell {
    * owns the terminal and exits the process itself.
    */
   private exit(code: number): void {
-    this.leaveForeignSession();
     const handoff = this.pendingUpdateHandoff;
     if (handoff === undefined) {
       this.onExit(code);
@@ -2327,7 +2310,6 @@ export class TerminalShell {
     }
     const nextSession = newSessionId();
     this.requireApp().setSession(nextSession);
-    this.leaveForeignSession();
     this.sessionId = nextSession;
     this.transcript.clear();
       this.virtualTranscript?.reset();
@@ -2761,152 +2743,11 @@ export class TerminalShell {
   }
 
   private async chooseSessionEntry(entry: SessionEntry): Promise<void> {
-    if (this.observeSession !== undefined) {
-      try {
-        const viewer = await this.observeSession(entry.id);
-        if (viewer !== undefined) {
-          this.joinForeignSession(entry.id, viewer);
-          return;
-        }
-      } catch (error: unknown) {
-        // The owner never composed this Session: no live writer holds it,
-        // so the ordinary local resume below is the same single-writer
-        // path as a home without an owner. Any other rejection stays
-        // fail-closed — it does not grant a second writer.
-        if (!(error instanceof BridgeError && error.code === sessionNotComposed)) {
-          this.addTranscriptChild(errorNotice(
-            `/sessions: cannot safely attach to owner: ${errorMessage(error)}`,
-          ));
-          return;
-        }
-      }
-    }
     if (entry.inCurrentFolder !== false) {
       this.resumeSession(entry.id);
       return;
     }
     await this.resumeSessionFromOtherFolder(entry);
-  }
-
-  private leaveForeignSession(): void {
-    this.remoteView?.close();
-    this.remoteView = undefined;
-    this.foreignSessionID = undefined;
-  }
-
-  private joinForeignSession(sessionID: string, viewer: SessionViewer): void {
-    this.leaveForeignSession();
-    this.remoteView = viewer;
-    this.foreignSessionID = sessionID;
-    this.sessionId = sessionID;
-    this.transcript.clear();
-    this.virtualTranscript?.reset();
-    this.welcomeHeader.compact = true;
-    for (const part of banner("cetas-js", `observing session ${sessionID}`)) {
-      this.transcript.addChild(part);
-    }
-    this.addTranscriptChild(systemNotice("read-only live Session from local owner"));
-    if (viewer.snapshot.busy === true) {
-      this.router.handleEvent({ type: "turn_started" });
-      this.setTurnStatus("working", "owner working");
-    } else {
-      this.setTurnStatus("idle");
-    }
-    this.tui.terminal.clearScreen();
-    this.tui.requestRender(true);
-    void this.consumeForeignSession(viewer);
-  }
-
-  private applyForeignEvent(event: SessionEvent): void {
-    switch (event.type) {
-      case "turn.accepted":
-      case "turn.started":
-        this.router.handleEvent({ type: "turn_started" });
-        this.setTurnStatus("working", "owner working");
-        break;
-      case "assistant.text_delta":
-      case "assistant.reasoning_delta": {
-        const raw = event.delta ?? event.text ?? event.token;
-        if (typeof raw === "string" && raw.length > 0) {
-          this.router.handleEvent({
-            type: "stream_chunk",
-            kind: event.type === "assistant.text_delta" ? "text" : "reasoning",
-            raw,
-          });
-        }
-        break;
-      }
-      case "tool.started":
-        this.router.handleEvent({ type: "tool_call_started",
-          tool_call_id: typeof event.tool_call_id === "string" ? event.tool_call_id : "",
-          tool_name: typeof event.tool_name === "string" ? event.tool_name : "tool",
-          args: event.args ?? {},
-        });
-        break;
-      case "tool.completed":
-        this.router.handleEvent({ type: "tool_call_completed",
-          tool_call_id: typeof event.tool_call_id === "string" ? event.tool_call_id : "",
-          result: typeof event.result === "string" ? event.result : JSON.stringify(event.result ?? ""),
-          is_error: event.is_error === true,
-        });
-        break;
-      case "turn.completed":
-      case "turn.cancelled":
-        this.router.handleEvent({ type: "turn_completed" });
-        this.setTurnStatus("idle");
-        break;
-      case "turn.failed":
-        this.router.handleEvent({ type: "turn_failed",
-          error_message: typeof event.message === "string" ? event.message : "owner turn failed",
-          error_kind: "foreign_owner",
-        });
-        this.setTurnStatus("idle");
-        break;
-      case "session.snapshot":
-        if (event.busy === true) {
-          this.router.handleEvent({ type: "turn_started" });
-          this.setTurnStatus("working", "owner working");
-        } else {
-          this.router.handleEvent({ type: "turn_completed" });
-          this.setTurnStatus("idle");
-        }
-        break;
-    }
-    this.tui.requestRender();
-  }
-
-  private async consumeForeignSession(viewer: SessionViewer): Promise<void> {
-    let cursor = Math.max(viewer.snapshot.cursor, viewer.snapshot.high_water_cursor ?? 0);
-    try {
-      for await (const event of viewer.events()) {
-        if (this.remoteView !== viewer) return;
-        if (event.cursor_advance === true) {
-          if (!Number.isSafeInteger(event.cursor) || event.cursor < 0) {
-            throw new Error("invalid owner event cursor");
-          }
-          // Events queued during snapshot construction are already included
-          // in its high-water state; never repaint them twice.
-          if (event.cursor <= cursor) continue;
-          if (event.cursor !== cursor + 1) {
-            throw new Error("owner event cursor gap; fresh snapshot required");
-          }
-          cursor = event.cursor;
-        }
-        this.applyForeignEvent(event);
-      }
-      throw new Error("owner stream ended; resnapshot required");
-    } catch (error: unknown) {
-      if (this.remoteView === viewer) {
-        this.remoteView = undefined;
-        // Intentionally retain foreignSessionID to prevent local submission.
-        this.setTurnStatus("idle");
-        this.addTranscriptChild(errorNotice(
-          `Session owner disconnected; rejoin via /sessions: ${errorMessage(error)}`,
-        ));
-      }
-    } finally {
-      viewer.close();
-    }
   }
 
   /**
@@ -3127,7 +2968,6 @@ export class TerminalShell {
         return;
       }
       this.requireApp().setSession(sessionId);
-      this.leaveForeignSession();
       this.sessionId = sessionId;
       this.transcript.clear();
       this.virtualTranscript?.reset();

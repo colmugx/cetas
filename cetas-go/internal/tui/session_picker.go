@@ -343,28 +343,6 @@ func (m *model) sessionPickerChoose(entry overlays.SessionEntry) tea.Cmd {
 		// (session.switched / session.switch_failed) is still pending.
 		return nil
 	}
-	if client, ok := m.host.(foreignSessionObserver); ok {
-		// Prefer an existing owner (Go or Bun) before any local writable
-		// switch. The blocking attach is performed in a Bubble Tea command,
-		// never in the UI update cycle.
-		m.switchInFlight = entry.ID
-		return func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			observer, err := client.ObserveSession(ctx, entry.ID)
-			var replay runtimeHost
-			if err == nil {
-				// History rides a second single-purpose bridge connection:
-				// the observe stream never mixes pages with events.
-				if dialer, ok := m.host.(replayDialer); ok {
-					if host, dialErr := dialer.DialSessionReplay(ctx, entry.ID); dialErr == nil {
-						replay = host
-					}
-				}
-			}
-			return remoteAttachResult{sessionID: entry.ID, entry: entry, observer: observer, replay: replay, err: err}
-		}
-	}
 	if !m.sessionPickerSameCwd(entry) {
 		return m.resumeForeignSession(entry)
 	}
@@ -415,11 +393,7 @@ func (m *model) resumeForeignSession(entry overlays.SessionEntry) tea.Cmd {
 		return nil
 	}
 	args := map[string]any{"id": entry.ID, "cwd": cwd}
-	permission := m.surface.permission
-	if m.remoteSessionID != "" {
-		permission = m.localPermission
-	}
-	if permission = strings.TrimSpace(permission); permission != "" {
+	if permission := strings.TrimSpace(m.surface.permission); permission != "" {
 		args["permission"] = permission
 	}
 	// Same async contract as the in-workspace choose: ack closes the picker,
@@ -450,11 +424,7 @@ func (m model) sessionPickerSameCwd(entry overlays.SessionEntry) bool {
 		return true
 	}
 	if entry.Cwd != nil {
-		cwd := m.surface.cwd
-		if m.remoteSessionID != "" {
-			cwd = m.localCwd
-		}
-		return sameWorkspacePath(*entry.Cwd, cwd)
+		return sameWorkspacePath(*entry.Cwd, m.surface.cwd)
 	}
 	return m.sessionPicker.panel.Scope == overlays.SessionScopeCurrent
 }

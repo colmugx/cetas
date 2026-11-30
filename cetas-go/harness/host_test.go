@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/colmugx/cetas/cetas-go/internal/localipc"
-	sb "github.com/colmugx/posoco-extension/posoco-ext-session-bridge/go"
 )
 
 func TestPiCustomEntryRPCIsHostPrivate(t *testing.T) {
@@ -45,9 +42,6 @@ func TestNativeHarnessHost(t *testing.T) {
 	// Real compatible-provider factory and router; no secrets or network I/O.
 	// Test-only in-process mock LLM endpoint. Not a Cetas app sidecar:
 	// this simulates the external model API and exists only inside go test.
-	busyProviderEntered := make(chan struct{})
-	unblockProvider := make(chan struct{})
-	finishBusyProvider := sync.OnceFunc(func() { close(unblockProvider) })
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
@@ -57,18 +51,6 @@ func TestNativeHarnessHost(t *testing.T) {
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
-		}
-		if strings.Contains(string(body), "hold-native-handoff-fixture") {
-			select {
-			case <-unblockProvider:
-			default:
-				close(busyProviderEntered)
-				select {
-				case <-unblockProvider:
-				case <-r.Context().Done():
-					return
-				}
-			}
 		}
 		var request struct {
 			Messages []struct {
@@ -121,16 +103,12 @@ func TestNativeHarnessHost(t *testing.T) {
 		}
 	}))
 	defer llm.Close()
-	defer finishBusyProvider()
 	config := []byte(fmt.Sprintf(`{"providers":{"cetas-go-ci":{"base_url":%q,"model":"cetas-go-infra-test","api_key":"not-a-real-key"}}}`, llm.URL+"/v1"))
 	if err := os.WriteFile(filepath.Join(home, ".cetas", "settings.json"), config, 0600); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Setenv("CETAS_HOME", home)
-	// Exercise the explicit owner-lease path in the real native integration
-	// test even though ordinary Cetas startup defaults to IPC-independent.
-	t.Setenv("CETAS_IPC_OWNER", "1")
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	h, err := Start(ctx)
@@ -148,44 +126,6 @@ func TestNativeHarnessHost(t *testing.T) {
 			t.Errorf("native harness cleanup: %v", err)
 		}
 	})
-	// The opted-in owner serves its already-composed Session without
-	// creating a second Agent, using the same bridge as the Bun client.
-	runtimeFrame, err := h.Request(ctx, "runtime_state", map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state struct{ SessionID string `json:"session_id"` }
-	if err := json.Unmarshal(runtimeFrame, &state); err != nil || state.SessionID == "" {
-		t.Fatalf("runtime returned no owned Session: %s %v", runtimeFrame, err)
-	}
-	conn, err := localipc.DialLocal(ctx, home)
-	if err != nil { t.Fatalf("local Session bridge: %v", err) }
-	viewer, err := sb.ObserveConn(ctx, conn, state.SessionID, "native-bridge-test")
-	if err != nil { t.Fatalf("attach existing Session: %v", err) }
-	var observed struct {
-		Type string `json:"type"`
-		SessionID string `json:"session_id"`
-		Busy bool `json:"busy"`
-	}
-	if err := json.Unmarshal(viewer.Snapshot, &observed); err != nil ||
-		observed.Type != "session.snapshot" || observed.SessionID != state.SessionID {
-		t.Fatalf("invalid owned Session snapshot: %s %v", viewer.Snapshot, err)
-	}
-	_ = viewer.Close()
-	// Real second OS process (not a goroutine or a second in-process Agent)
-	// joins the existing Owner over the same local IPC endpoint. The child
-	// starts NO MoonBit scheduler and must never acquire a journal writer.
-	childCtx, stopChild := context.WithTimeout(ctx, 15*time.Second)
-	defer stopChild()
-	child := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestForeignProcessSessionObserver$")
-	child.Env = append(os.Environ(),
-		"CETAS_GO_OBSERVER_CHILD=1",
-		"CETAS_TEST_SESSION_ID="+state.SessionID,
-	)
-	output, childErr := child.CombinedOutput()
-	if childErr != nil {
-		t.Fatalf("independent Cetas process could not observe owned Session: %v (%s)", childErr, output)
-	}
 	// The thread-owner runtime is process-singleton, not an accidental set
 	// of parallel MoonBit interpreters created from Go goroutines.
 	if _, err := Start(ctx); !errors.Is(err, ErrAlreadyStarted) {
@@ -337,23 +277,20 @@ waitTurn:
 	if !reasoningSeen {
 		t.Fatal("real provider reasoning never crossed the native bridge")
 	}
-	if _, err := h.Request(ctx, "turn_start", map[string]any{"prompt": "hold-native-handoff-fixture"}); err != nil {
+	if _, err := h.Request(ctx, "switch_session", map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-busyProviderEntered:
-	case <-ctx.Done():
-		t.Fatal("busy fixture did not reach the mock provider")
+	for {
+		select {
+		case evt := <-seen:
+			if evt.Type == "session.switched" {
+				goto switched
+			}
+		case <-ctx.Done():
+			t.Fatal("session.switched never arrived")
+		}
 	}
-	checkNativeSessionHandoff(t, ctx, h, seen, state.SessionID, true)
-	finishBusyProvider()
-	sessionHandoffEventFor(t, ctx, seen, "turn.completed", state.SessionID)
-	sessionHandoffEventFor(t, ctx, seen, "session.released", state.SessionID)
-	checkNativeSessionHandoff(t, ctx, h, seen, state.SessionID, false)
-	if _, err := h.Request(ctx, "switch_session", map[string]any{"id": state.SessionID}); err != nil {
-		t.Fatal(err)
-	}
-	sessionHandoffEvent(t, ctx, seen, "session.switched")
+switched:
 	// The new projection must cross the real MoonBit/C/Go path, not merely
 	// render artificial Go fixtures. Reuse this process-singleton runtime.
 	if _, err := h.Request(ctx, "status_refresh", map[string]any{}); err != nil {
@@ -502,32 +439,3 @@ answeredQuestion:
 
 // TestForeignProcessSessionObserver only runs when invoked as an independent
 // child of TestNativeHarnessHost. It deliberately never calls harness.Start:
-// observing an existing writer must not compose a second native Agent.
-func TestForeignProcessSessionObserver(t *testing.T) {
-	if os.Getenv("CETAS_GO_OBSERVER_CHILD") != "1" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	sessionID := os.Getenv("CETAS_TEST_SESSION_ID")
-	if sessionID == "" {
-		t.Fatal("missing parent-owned Session ID")
-	}
-	var viewerHost Host
-	viewer, err := viewerHost.ObserveSession(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("foreign child could not attach to local owner: %v", err)
-	}
-	defer viewer.Close()
-	var snapshot struct {
-		Type string `json:"type"`
-		SessionID string `json:"session_id"`
-		RuntimeEpoch string `json:"runtime_epoch"`
-		Busy bool `json:"busy"`
-	}
-	if err := json.Unmarshal(viewer.Snapshot, &snapshot); err != nil ||
-		snapshot.Type != "session.snapshot" || snapshot.SessionID != sessionID ||
-		snapshot.RuntimeEpoch == "" || snapshot.RuntimeEpoch != viewer.Epoch {
-		t.Fatalf("foreign child got incompatible Owner snapshot: %s %v", viewer.Snapshot, err)
-	}
-}

@@ -21,7 +21,7 @@ pub async fn compose_console_runtime(ConsoleConfig, String, @async.TaskGroup, li
 
 pub fn console_bootstrap(&@posoco-ext-workspace.WorkspaceFs, String, (String) -> Unit, native_ui? : Bool) -> ConsoleBootstrap
 
-pub fn console_config(&@posoco-ext-workspace.WorkspaceFs, String, String, String, native_ui? : Bool, native_pi_enabled? : Bool, permission_mode? : @posoco-ext-permission.PermissionMode, herdr_presence? : Bool, session_backend? : @session.ConsoleSessionBackend?, session_leases? : Bool) -> ConsoleConfig
+pub fn console_config(&@posoco-ext-workspace.WorkspaceFs, String, String, String, native_ui? : Bool, native_pi_enabled? : Bool, permission_mode? : @posoco-ext-permission.PermissionMode, herdr_presence? : Bool, session_backend? : @session.ConsoleSessionBackend?) -> ConsoleConfig
 
 pub fn release_herdr_presence() -> Unit
 
@@ -53,7 +53,6 @@ pub struct ConsoleConfig {
   permission_mode : @posoco-ext-permission.PermissionMode
   herdr_presence : Bool
   session_backend : @session.ConsoleSessionBackend?
-  session_leases : Bool
 }
 
 pub(all) struct ConsolePlanReview {
@@ -73,7 +72,6 @@ pub struct ConsoleRuntime {
   startup_permission : @posoco-ext-permission.PermissionMode
   herdr_presence : Bool
   session_backend : @session.ConsoleSessionBackend?
-  session_leases : Bool
   group : @async.TaskGroup
   lifetime_group : @async.TaskGroup?
   hub : EventHub
@@ -86,9 +84,6 @@ pub struct ConsoleRuntime {
   replay_cache : NativeReplayCache
   mut stopping : Bool
   mut composing_handles : Int32
-  handle_lifecycle : @async.Mutex
-  navigation : @async.Mutex
-  mut idle_sweep_running : Bool
 }
 pub async fn ConsoleRuntime::abort_surface_turn(Self, String, String?) -> Unit noraise
 pub async fn ConsoleRuntime::abort_turn(Self, String?) -> Unit noraise
@@ -115,8 +110,6 @@ pub async fn ConsoleRuntime::logout(Self, String) -> String
 pub async fn ConsoleRuntime::mcp_login_outcome(Self, String, String, @json.Json) -> @port.CommandOutcome? noraise
 pub async fn ConsoleRuntime::model_slots_json(Self, String?) -> @json.Json noraise
 pub async fn ConsoleRuntime::new_session(Self) -> Result[String, String] noraise
-pub async fn ConsoleRuntime::observe_live_session_json(Self, String) -> @json.Json
-pub fn ConsoleRuntime::observe_session_json(Self, String) -> @json.Json
 pub async fn ConsoleRuntime::pi_guest_append_entries(Self, String, @json.Json) -> Result[Int32, String]
 pub async fn ConsoleRuntime::pi_guest_entries_json(Self, String) -> Result[@json.Json, String]
 pub async fn ConsoleRuntime::pi_guest_install(Self, String, @json.Json) -> Result[Unit, String]

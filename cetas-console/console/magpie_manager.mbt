@@ -827,55 +827,25 @@ async fn test_magpie_connection(
 async fn ConsoleRuntime::recompose_all_handles(
   self : ConsoleRuntime,
 ) -> Result[Json, String] noraise {
-  self.navigation.acquire()
-  defer self.navigation.release()
-  self.handle_lifecycle.acquire()
-  defer self.handle_lifecycle.release()
-  if self.stopping {
-    return Err("runtime is shutting down")
-  }
-  let active = self.active()
-  let retained = match active.handles.get(active.active_id) {
-    Some(handle) => handle.lease
-    None => None
-  }
-  let mut owns_detached_lease = false
-  defer (if owns_detached_lease { close_session_lease(retained) })
   for _, workspace in self.workspaces {
     for _, handle in workspace.handles {
-      if handle.retiring ||
-        !session_handle_retirable(handle) ||
-        self.ui_registry.has_session(handle.session_id) {
-        return Err("model manager switch requires all sessions to be idle")
-      }
-    }
-  }
-  for _, workspace in self.workspaces {
-    for id, handle in workspace.handles {
-      handle.retiring = true
       release_handle_scope(handle) catch {
-        error => return Err("session retirement failed: " + error.to_string())
-      }
-      if workspace.cwd != active.cwd || id != active.active_id {
-        close_session_lease(handle.lease)
-      } else {
-        owns_detached_lease = true
+        _ => ()
       }
     }
     workspace.handles.clear()
+    // The settings are already rewritten, so every workspace's platform is
+    // resolved again: it owns the providers router and the persisted model
+    // selection, and a reused platform would compose the new manager over the
+    // previous manager's model.
     match self.rebuild_workspace_platform(workspace) {
       Ok(_) => ()
       Err(message) => return Err(message)
     }
   }
-  match
-    self.compose_handle_locked(
-      active,
-      active.active_id,
-      inherited_lease=retained,
-    ) {
+  let workspace = self.active()
+  match self.compose_handle(workspace, workspace.active_id) {
     Ok(handle) => {
-      owns_detached_lease = false
       self.emit_active_snapshot()
       // The recomposed session binds a fresh UiPort; replay the manager
       // segments so the new bar delivers the switched-to manager's strip

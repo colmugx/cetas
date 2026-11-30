@@ -11,7 +11,6 @@ require (
 	github.com/MoeForge/moejs v0.1.0
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.11.9
-	github.com/colmugx/posoco-extension/posoco-ext-session-bridge/go v0.0.0
 	golang.org/x/sys v0.50.0
 )
 
@@ -42,4 +41,3 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 )
 
-replace github.com/colmugx/posoco-extension/posoco-ext-session-bridge/go => ../extension/posoco-ext-session-bridge/go

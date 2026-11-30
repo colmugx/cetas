@@ -63,16 +63,6 @@ fn UiRegistry::belongs_to(
 }
 
 ///|
-fn UiRegistry::has_session(self : UiRegistry, id : String) -> Bool {
-  for _, session in self.pending_sessions {
-    if session == id {
-      return true
-    }
-  }
-  false
-}
-
-///|
 /// Fail-closed shutdown: every pending approval, OAuth question and input
 /// coroutine must be resumed before the hosting TaskGroup is drained. Never
 /// leave a Posoco coroutine waiting for a terminal that has already exited.

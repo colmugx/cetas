@@ -129,7 +129,7 @@ if (nodeBundle) {
     target: "node",
     treeShaking: true,
     external: ["@earendil-works/pi-tui"],
-    define: { ...VERSION_DEFINE, __CETAS_NODE_BUNDLE__: "true" },
+    define: { ...VERSION_DEFINE },
     plugins: [
       moonbit({
         root: import.meta.dir,

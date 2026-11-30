@@ -5,8 +5,6 @@ package harness
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +15,7 @@ import (
 	"time"
 
 	bridge "github.com/colmugx/cetas/cetas-go/go_bridge"
-	"github.com/colmugx/cetas/cetas-go/internal/localipc"
 	"github.com/colmugx/cetas/cetas-go/internal/wire"
-	sb "github.com/colmugx/posoco-extension/posoco-ext-session-bridge/go"
 )
 
 var (
@@ -122,14 +118,6 @@ func rejectionsDelta(current, seen bridge.Rejections) bridge.Rejections {
 
 type Host struct {
 	infra          transport
-	ownerLease     *localipc.Lease
-	ownerReleased  chan struct{}
-	ownerBridgeMu  sync.Mutex
-	ownerBridge    *observerServer
-	nextStreamID   atomic.Uint64
-	streamsMu      sync.Mutex
-	streams        map[uint64]sessionStream
-	streamsClosed  bool
 	nextID         atomic.Uint64
 	mu             sync.Mutex
 	pending        map[uint64]chan json.RawMessage
@@ -159,7 +147,6 @@ func newHost(infra transport) *Host {
 	h := &Host{
 		infra:    infra,
 		pending:  make(map[uint64]chan json.RawMessage),
-		streams:  make(map[uint64]sessionStream),
 		events:   make(chan Event, 256),
 		problems: make(chan error, 1),
 		boot:     make(chan Event, 1),
@@ -182,23 +169,6 @@ func (h *Host) launch() {
 		_ = h.infra.Wake()
 	}()
 	go h.pump()
-	if h.ownerLease != nil {
-		go func() {
-			<-h.exited
-			<-h.done
-			// Retire all Session viewers before releasing the owner lease.
-			h.ownerBridgeMu.Lock()
-			if h.ownerBridge != nil {
-				_ = h.ownerBridge.Close()
-			}
-			h.ownerBridgeMu.Unlock()
-			// The lease survives until both the runtime and its guest
-			// subprocesses have retired, even when Close was never called.
-			h.pi.close()
-			_ = h.ownerLease.Close()
-			close(h.ownerReleased)
-		}()
-	}
 }
 
 // fail records the first fatal cause and reports it. Every later
@@ -231,43 +201,13 @@ func (h *Host) stoppedErr() error {
 	return ErrClosed
 }
 
-// electLocalSessionOwner is best-effort. Contention means another terminal
-// already holds the local owner lease: this is the expected viewer case, not
-// an error to show in the TUI. /sessions discovers that owner independently
-// and attaches read-only, without acquiring a competing writer lease.
-//
-// Other election failures (unsafe paths, permissions, unexpected OS errors)
-// remain visible diagnostics; they are not mistaken for normal contention.
-func (h *Host) electLocalSessionOwner(home string) {
-	lease, err := localipc.Acquire(home)
-	if errors.Is(err, localipc.ErrOwnerActive) {
-		return
-	}
-	if err != nil {
-		h.report(fmt.Errorf("optional native local owner unavailable; continuing standalone: %w", err))
-		return
-	}
-	h.ownerLease = lease
-	h.ownerReleased = make(chan struct{})
-}
-
 // Start composes a real ConsoleRuntime. The caller must consume Events.
 // The process is intentionally single-use until restart safety is proven.
 func Start(ctx context.Context) (*Host, error) {
-	// Process-local single-use semantics protect MoonBit even when IPC is
-	// disabled. IPC is experimental and must not prevent an ordinary Cetas
-	// session from starting when another process has the same Cetas home.
 	if !activated.CompareAndSwap(false, true) {
 		return nil, ErrAlreadyStarted
 	}
 	h := newHost(bridge.NewInfra())
-	// Local Session owner election is optional and on by default. An
-	// existing owner is expected when a second terminal starts: only the
-	// elected process serves its read-only Session Bridge, and /sessions
-	// resolves the owner when the user selects an existing Session.
-	if localipc.OwnerLeaseEnabled() {
-		h.electLocalSessionOwner(localipc.Home())
-	}
 	// Resolve Pi before the MoonBit Agent composes its extension manifests.
 	// Do not start a Bun subprocess during this check.
 	available, err := nativePiAvailable(ctx)
@@ -277,17 +217,11 @@ func Start(ctx context.Context) (*Host, error) {
 	h.piAvailable = available
 	if available {
 		if err := os.Setenv("CETAS_NATIVE_PI_ENABLED", "1"); err != nil {
-			if h.ownerLease != nil {
-				_ = h.ownerLease.Close()
-			}
 			activated.Store(false)
 			return nil, err
 		}
 	} else {
 		if err := os.Setenv("CETAS_NATIVE_PI_ENABLED", "0"); err != nil {
-			if h.ownerLease != nil {
-				_ = h.ownerLease.Close()
-			}
 			activated.Store(false)
 			return nil, err
 		}
@@ -324,7 +258,6 @@ func (h *Host) awaitBoot(ctx context.Context) (*Host, error) {
 			_ = h.Close(ctx)
 			return nil, fmt.Errorf("Cetas startup: %s: %s", v.Status, v.Detail)
 		}
-		h.startOwnerBridge(evt.Raw)
 		close(h.started)
 		return h, nil
 	case <-ctx.Done():
@@ -334,46 +267,6 @@ func (h *Host) awaitBoot(ctx context.Context) (*Host, error) {
 		return nil, ctx.Err()
 	case <-h.done:
 		return nil, h.stoppedErr()
-	}
-}
-
-// startOwnerBridge publishes a read-only Session feed only after the
-// real Runtime has announced its EventHub epoch. IPC remains optional.
-func (h *Host) startOwnerBridge(boot json.RawMessage) {
-	if h.ownerLease == nil {
-		return
-	}
-	var frame struct {
-		Snapshot struct {
-			RuntimeEpoch string `json:"runtime_epoch"`
-		} `json:"snapshot"`
-	}
-	if err := json.Unmarshal(boot, &frame); err != nil || frame.Snapshot.RuntimeEpoch == "" {
-		h.report(fmt.Errorf("optional Session bridge: runtime epoch unavailable"))
-		return
-	}
-	listener, err := localipc.ListenLocal(h.ownerLease)
-	if err != nil {
-		h.report(fmt.Errorf("optional Session bridge endpoint: %w", err))
-		return
-	}
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		_ = listener.Close()
-		h.report(fmt.Errorf("optional Session bridge identity: %w", err))
-		return
-	}
-	service := startObserverServer(listener, sb.Owner{
-		InstanceID:   hex.EncodeToString(id[:]),
-		RuntimeEpoch: frame.Snapshot.RuntimeEpoch,
-	}, h)
-	h.ownerBridgeMu.Lock()
-	defer h.ownerBridgeMu.Unlock()
-	select {
-	case <-h.exited:
-		_ = service.Close()
-	default:
-		h.ownerBridge = service
 	}
 }
 
@@ -491,7 +384,6 @@ func (h *Host) requestNative(ctx context.Context, command string, args any) (jso
 
 func (h *Host) pump() {
 	defer close(h.done)
-	defer h.closeSessionStreams()
 	defer h.closeActivityEvents()
 	defer close(h.problems)
 	// seen holds the rejection counts the pump already acted on; the native
@@ -574,9 +466,6 @@ func (h *Host) pump() {
 			header.Type == "pi.guest.retired" || isPiObserverFrame(header.Type) {
 			h.pi.handle(header, payload)
 		}
-		// Independent Session observers never consume the UI's event queue.
-		// A slow observer is detached, not allowed to stall the Agent.
-		h.publishSessionFrame(header.SessionID, payload)
 		evt := Event{Type: header.Type, Raw: append(json.RawMessage(nil), payload...)}
 		if header.Type == "infra.boot" {
 			select {
@@ -622,17 +511,7 @@ func (h *Host) Close(ctx context.Context) error {
 	select {
 	case <-h.exited:
 		<-h.done
-		if h.ownerReleased != nil {
-			// The runtime and its Pi guests must be fully retired before
-			// another process can obtain the lease.
-			select {
-			case <-h.ownerReleased:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		} else {
-			h.pi.close()
-		}
+		h.pi.close()
 		if h.exitCode != 1 {
 			return fmt.Errorf("MoonBit Harness exited with code %d", h.exitCode)
 		}

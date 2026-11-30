@@ -84,11 +84,6 @@ async fn harness_dispatch(
         "desktop": Json::string("0.1.0"),
       })
     "runtime_state" => runtime.runtime_json()
-    "session_observe" =>
-      match harness_required(args, "session_id") {
-        Ok(session_id) => runtime.observe_live_session_json(session_id)
-        Err(reason) => harness_error(reason)
-      }
     "commands" => runtime.commands_json()
     "invoke_command" =>
       match
@@ -301,12 +296,25 @@ async fn harness_dispatch(
       })
     }
     "session_prefetch" =>
+      // Warm the handle cache for a row the picker is likely to choose.
+      // Fire-and-forget on the background group: no reply payload beyond the
+      // ack, and a prefetch that loses a race with a real switch is simply
+      // redundant work whose handle lands in the cache.
       match harness_string(args, "session_id") {
-        Some(session_id) =>
-          match runtime.prefetch_session(session_id) {
-            Ok(_) => harness_ok()
-            Err(reason) => harness_error(reason)
-          }
+        Some(session_id) => {
+          runtime.spawn_background(async fn() {
+            // The result is deliberate fire-and-forget: a failed prefetch
+            // only means the row was not warmed; the real switch reports
+            // its own failure through session.switch_failed.
+            let _ : Result[String, String] = runtime.prefetch_session(
+              session_id,
+            )
+          })
+          Json::object({
+            "status": Json::string("prefetching"),
+            "session_id": Json::string(session_id),
+          })
+        }
         None => harness_error("session_prefetch requires session_id")
       }
     "models" => runtime.model_slots_json(harness_string(args, "session_id"))

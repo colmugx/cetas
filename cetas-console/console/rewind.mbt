@@ -77,20 +77,10 @@ pub async fn ConsoleRuntime::rewind_active_session(
   self : ConsoleRuntime,
   index : Int32,
 ) -> Json {
-  self.navigation.acquire()
-  defer self.navigation.release()
-  self.handle_lifecycle.acquire()
-  defer self.handle_lifecycle.release()
   let workspace = self.active()
   let handle = workspace.active()
-  if handle.retiring ||
-    !session_handle_retirable(handle) ||
-    self.ui_registry.has_session(handle.session_id) {
-    return rewind_error("cannot rewind while the session has active work")
-  }
-  handle.operations += 1
-  defer {
-    handle.operations -= 1
+  if handle.busy {
+    return rewind_error("cannot rewind while a turn is running")
   }
   let (text, truncate_index) = match workspace.backend {
     Some(_) => {
@@ -135,26 +125,14 @@ pub async fn ConsoleRuntime::rewind_active_session(
   ) catch {
     error => return rewind_error("rewind failed: " + error.to_string())
   }
-  handle.retiring = true
-  release_handle_scope(handle) catch {
-    error =>
-      return rewind_error(
-        "rewind applied but session retirement failed: " + error.to_string(),
-      )
-  }
+  release_handle_scope(handle)
   workspace.handles.remove(handle.session_id)
-  let restored = self.compose_handle_locked(
-    workspace,
-    handle.session_id,
-    inherited_lease=handle.lease,
-  )
+  let restored = self.compose_handle(workspace, handle.session_id)
   match restored {
-    Err(detail) => {
-      close_session_lease(handle.lease)
+    Err(detail) =>
       return rewind_error(
         "rewind applied but session recompose failed: " + detail,
       )
-    }
     Ok(next) => emit_workspace_snapshot(workspace, next)
   }
   Json::object(
