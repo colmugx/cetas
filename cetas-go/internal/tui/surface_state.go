@@ -438,7 +438,7 @@ func (m *model) retireSessionPresentation() tea.Cmd {
 		ids = append(ids, p.id)
 	}
 	cmds := []tea.Cmd{}
-	if m.host != nil {
+	if m.host != nil && m.remoteSessionID == "" {
 		for _, id := range ids {
 			cmds = append(cmds, request(m.host, "ui_response", map[string]any{"request_id": id, "cancelled": true}))
 		}

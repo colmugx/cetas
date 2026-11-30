@@ -38,9 +38,8 @@ func (h *Host) ObserveSession(ctx context.Context, sessionID string) (*sb.Observ
 	if err == nil {
 		observer, attachErr := sb.ObserveConn(ctx, conn, sessionID, "cetas-go-tui")
 		if attachErr != nil {
-			// The owner never composed this Session: no live writer exists,
-			// so the ordinary local writable path is safe. The typed
-			// sentinel must survive wrapping for the TUI fallback check.
+			// This endpoint did not find a session. The native switch must
+			// still acquire the journal's writer lease.
 			if errors.Is(attachErr, sb.ErrSessionNotComposed) {
 				return nil, attachErr
 			}

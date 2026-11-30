@@ -367,6 +367,10 @@ func (m model) renderView() tea.View {
 	view := tea.NewView(strings.Join(lines, "\n"))
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
+	// Without focus reporting a re-exposed terminal (lock screen, display
+	// switch) has no way to tell us its cells are gone, and m.focused would
+	// never leave its startup value.
+	view.ReportFocus = true
 	if !overlay && m.modalRequestID == "" && !m.surface.searchOpen {
 		if cursor := m.textarea.Cursor(); cursor != nil {
 			copy := *cursor

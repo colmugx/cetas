@@ -64,9 +64,6 @@ type sessionPickerState struct {
 	// the request, so installing an equally sized page replacement keeps it;
 	// this counter is what the panel memo keys on instead.
 	content uint64
-	// prefetched remembers the rows this window already warmed, so cursor
-	// motion issues at most one prefetch per session id per picker.
-	prefetched map[string]bool
 }
 
 // sessionCatalogPage is one `session_catalog` reply
@@ -252,19 +249,7 @@ func (m *model) installSessionCatalogPage(page sessionCatalogPage) tea.Cmd {
 		p.next = *page.Next
 	}
 	p.panel.More = p.next != ""
-	// Warm the head of a fresh page: the first rows are what Enter is most
-	// likely to hit next, and three concurrent composes interleave harmlessly
-	// on the runtime's single async domain.
-	var cmds []tea.Cmd
-	for i := range page.Items {
-		if len(cmds) >= 3 {
-			break
-		}
-		if cmd := m.sessionPickerPrefetch(page.Items[i]); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	return tea.Batch(cmds...)
+	return nil
 }
 
 // sessionPageResumable fills in the catalog's optional `resumable` decision for
@@ -317,31 +302,6 @@ func (m *model) sessionPickerMove(delta int) tea.Cmd {
 	p.panel.Index = at
 	p.panel.Scroll(delta)
 	return nil
-}
-
-// sessionPickerPrefetch warms the runtime's handle cache for the rows a
-// fresh page makes most likely to be chosen, so the eventual Enter answers
-// from the cache instead of composing a whole agent on the interactive path.
-// Cursor motion deliberately does not prefetch: one compose per highlighted
-// row would multiply full agent instances far beyond what browsing justifies.
-// Only this workspace's rows can be warmed: a foreign row's agent belongs to
-// another workspace and is composed by the atomic cross-workspace switch.
-func (m *model) sessionPickerPrefetch(entry overlays.SessionEntry) tea.Cmd {
-	p := &m.sessionPicker
-	if !p.open || m.host == nil || !m.sessionPickerSameCwd(entry) {
-		return nil
-	}
-	if entry.ID == "" || entry.ID == m.session {
-		return nil
-	}
-	if p.prefetched == nil {
-		p.prefetched = map[string]bool{}
-	}
-	if p.prefetched[entry.ID] {
-		return nil
-	}
-	p.prefetched[entry.ID] = true
-	return request(m.host, "session_prefetch", map[string]any{"session_id": entry.ID})
 }
 
 // sessionPickerKey routes one key to the typed picker while it owns focus. The
@@ -455,7 +415,11 @@ func (m *model) resumeForeignSession(entry overlays.SessionEntry) tea.Cmd {
 		return nil
 	}
 	args := map[string]any{"id": entry.ID, "cwd": cwd}
-	if permission := strings.TrimSpace(m.surface.permission); permission != "" {
+	permission := m.surface.permission
+	if m.remoteSessionID != "" {
+		permission = m.localPermission
+	}
+	if permission = strings.TrimSpace(permission); permission != "" {
 		args["permission"] = permission
 	}
 	// Same async contract as the in-workspace choose: ack closes the picker,
@@ -486,7 +450,11 @@ func (m model) sessionPickerSameCwd(entry overlays.SessionEntry) bool {
 		return true
 	}
 	if entry.Cwd != nil {
-		return sameWorkspacePath(*entry.Cwd, m.surface.cwd)
+		cwd := m.surface.cwd
+		if m.remoteSessionID != "" {
+			cwd = m.localCwd
+		}
+		return sameWorkspacePath(*entry.Cwd, cwd)
 	}
 	return m.sessionPicker.panel.Scope == overlays.SessionScopeCurrent
 }

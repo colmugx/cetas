@@ -215,6 +215,7 @@ pub fn run_infra() -> Int32 {
           // and run hosts. Env-gated, so nothing registers outside a pane.
           herdr_presence=true,
           session_backend=session_backend.val,
+          session_leases=true,
         )
         let boot : Ref[Result[@console.ConsoleRuntime, String]] = Ref(
           Err("connecting"),

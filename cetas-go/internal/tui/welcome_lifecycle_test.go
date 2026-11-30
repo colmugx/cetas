@@ -33,7 +33,16 @@ func TestNewSessionReturnsToWelcomeWithoutChangingRuntimeCommand(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("/new did not request a session")
 	}
-	reply := cmd()
+	var reply commandResult
+	for _, msg := range cmdMsgs(t, cmd) {
+		if result, ok := msg.(commandResult); ok && result.name == "new_session" {
+			reply = result
+			break
+		}
+	}
+	if reply.name == "" {
+		t.Fatal("no fresh-session reply")
+	}
 	if host.method != "switch_session" {
 		t.Fatalf("frontend changed the runtime command: %q", host.method)
 	}

@@ -45,6 +45,9 @@ func TestNativeHarnessHost(t *testing.T) {
 	// Real compatible-provider factory and router; no secrets or network I/O.
 	// Test-only in-process mock LLM endpoint. Not a Cetas app sidecar:
 	// this simulates the external model API and exists only inside go test.
+	busyProviderEntered := make(chan struct{})
+	unblockProvider := make(chan struct{})
+	finishBusyProvider := sync.OnceFunc(func() { close(unblockProvider) })
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
@@ -54,6 +57,18 @@ func TestNativeHarnessHost(t *testing.T) {
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
+		}
+		if strings.Contains(string(body), "hold-native-handoff-fixture") {
+			select {
+			case <-unblockProvider:
+			default:
+				close(busyProviderEntered)
+				select {
+				case <-unblockProvider:
+				case <-r.Context().Done():
+					return
+				}
+			}
 		}
 		var request struct {
 			Messages []struct {
@@ -106,6 +121,7 @@ func TestNativeHarnessHost(t *testing.T) {
 		}
 	}))
 	defer llm.Close()
+	defer finishBusyProvider()
 	config := []byte(fmt.Sprintf(`{"providers":{"cetas-go-ci":{"base_url":%q,"model":"cetas-go-infra-test","api_key":"not-a-real-key"}}}`, llm.URL+"/v1"))
 	if err := os.WriteFile(filepath.Join(home, ".cetas", "settings.json"), config, 0600); err != nil {
 		t.Fatal(err)
@@ -321,6 +337,23 @@ waitTurn:
 	if !reasoningSeen {
 		t.Fatal("real provider reasoning never crossed the native bridge")
 	}
+	if _, err := h.Request(ctx, "turn_start", map[string]any{"prompt": "hold-native-handoff-fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-busyProviderEntered:
+	case <-ctx.Done():
+		t.Fatal("busy fixture did not reach the mock provider")
+	}
+	checkNativeSessionHandoff(t, ctx, h, seen, state.SessionID, true)
+	finishBusyProvider()
+	sessionHandoffEventFor(t, ctx, seen, "turn.completed", state.SessionID)
+	sessionHandoffEventFor(t, ctx, seen, "session.released", state.SessionID)
+	checkNativeSessionHandoff(t, ctx, h, seen, state.SessionID, false)
+	if _, err := h.Request(ctx, "switch_session", map[string]any{"id": state.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	sessionHandoffEvent(t, ctx, seen, "session.switched")
 	// The new projection must cross the real MoonBit/C/Go path, not merely
 	// render artificial Go fixtures. Reuse this process-singleton runtime.
 	if _, err := h.Request(ctx, "status_refresh", map[string]any{}); err != nil {

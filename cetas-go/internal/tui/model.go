@@ -54,6 +54,8 @@ type remoteAttachResult struct {
 	err       error
 }
 
+const freshSessionSwitch = "/new"
+
 type remoteEventResult struct {
 	observer *sb.Observer
 	event    wire.Event
@@ -151,6 +153,8 @@ type model struct {
 	// Keep a foreign Session read-only after its socket has disconnected.
 	// Only an acknowledged LOCAL session switch can retire this latch.
 	remoteSessionID string
+	localCwd        string
+	localPermission string
 	feed            <-chan wire.Event
 	textarea        composer.Model
 	blocks          map[int]transcriptui.Block
@@ -404,6 +408,40 @@ func (m *model) closeRemoteObserver() {
 	}
 }
 
+func (m *model) finishSessionSwitch() tea.Cmd {
+	retired := m.retireSessionPresentation()
+	m.closeRemoteObserver()
+	if m.remoteSessionID != "" {
+		m.surface.cwd = m.localCwd
+		m.surface.branch = workspaceBranch(m.localCwd)
+		m.surface.permission = m.localPermission
+		m.localCwd, m.localPermission = "", ""
+	}
+	m.remoteSessionID = ""
+	m.switchInFlight = ""
+	m.eventCursor = 0
+	m.runtimeEpoch = ""
+	m.eventResyncPending = false
+	m.eventResyncAwaitingSnapshot = false
+	m.aborting = false
+	m.err = ""
+	return retired
+}
+
+func (m *model) sessionSwitchFailed() {
+	m.switchInFlight = ""
+	switch {
+	case m.running:
+		m.status = i18n.T("status.working_lower")
+	case m.remoteObserver != nil:
+		m.status = "observing Session (read-only)"
+	case m.remoteSessionID != "":
+		m.status = "Session observation disconnected"
+	default:
+		m.status = i18n.T("status.ready_lower")
+	}
+}
+
 // pagedHost routes transcript paging: a local session pages through its own
 // harness, an observed session through the owner's bridge connection.
 func (m *model) pagedHost() runtimeHost {
@@ -464,6 +502,15 @@ func (m model) Close() {
 		worker.stop()
 	}
 }
+
+// requestWindowSize asks the program to query the terminal grid and deliver a
+// WindowSizeMsg. It reads the tty directly, so it corrects a resize whose signal
+// never arrived.
+func requestWindowSize() tea.Msg { return tea.RequestWindowSize() }
+
+// repaintScreen forces one erase-and-redraw. A diff renderer skips a frame it
+// has already written, so it cannot repaint cells the terminal dropped.
+func repaintScreen() tea.Msg { return tea.ClearScreen() }
 
 func (m model) Init() tea.Cmd {
 	return tea.Batch(m.boot, tea.RequestBackgroundColor, tea.RequestForegroundColor)
@@ -550,7 +597,11 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.FocusMsg:
 		m.focused = true
-		return m, nil
+		// The terminal may have repainted or reflowed itself while we were
+		// unfocused (lock screen, display switch) and the resize signal does not
+		// always follow. Ask for the grid instead of trusting the last size we
+		// were told.
+		return m, requestWindowSize
 	case tea.BlurMsg:
 		m.focused = false
 		return m, nil
@@ -571,7 +622,13 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyReleaseMsg:
 		return m, nil
 	case tea.WindowSizeMsg:
+		unchanged := m.width == msg.Width && m.height == msg.Height
 		m.width, m.height = msg.Width, msg.Height
+		if unchanged {
+			// The frame would be byte-identical, so a diff renderer writes
+			// nothing; the cells it skips are the ones the terminal lost.
+			return m, repaintScreen
+		}
 		return m, nil
 	case bootResult:
 		if msg.err != nil {
@@ -609,22 +666,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.observer != nil {
 				_ = msg.observer.Close()
 			}
-			// An unowned/incompatible or unreachable remote Session must
-			// not be resumed through a competing writable local Agent,
-			// with two fall-back exceptions:
-			//   - ErrNoForeignOwner: this process holds the local lease (or
-			//     no owner exists), so the session is ours to compose.
-			//   - ErrSessionNotComposed: a foreign owner exists but never
-			//     composed this session, so no live writer holds it and the
-			//     ordinary local switch is the same single-writer path as
-			//     before the owner bridge existed.
-			// Real bridge/protocol failures stay fail-closed.
+			// The native switch must still acquire the target's writer lease.
 			if errors.Is(msg.err, harness.ErrNoForeignOwner) ||
 				errors.Is(msg.err, sb.ErrSessionNotComposed) {
-				if m.remoteObserver != nil {
-					_ = m.remoteObserver.Close()
-					m.remoteObserver = nil
-				}
 				if !m.sessionPickerSameCwd(msg.entry) {
 					return m, m.resumeForeignSession(msg.entry)
 				}
@@ -633,17 +677,16 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = "cannot observe Session safely: " + msg.err.Error()
 			return m, nil
 		}
-		if m.remoteObserver != nil {
-			_ = m.remoteObserver.Close()
+		if m.remoteSessionID == "" {
+			m.localCwd, m.localPermission = m.surface.cwd, m.surface.permission
 		}
-		if m.remoteReplay != nil {
-			_ = m.remoteReplay.Close(context.Background())
-		}
+		retired := m.retireSessionPresentation()
+		m.closeRemoteObserver()
+		m.err = ""
 		m.remoteObserver = msg.observer
 		m.remoteReplay = msg.replay
 		m.remoteSessionID = msg.sessionID
 		m.closeSessionPicker()
-		retired := m.retireSessionPresentation()
 		m.session = msg.sessionID
 		m.welcomeHidden = true
 		m.streaming = ""
@@ -672,13 +715,21 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			m.closeRemoteObserver()
+			m.running = false
 			m.err = "Session owner stream stopped; reconnect from /session: " + msg.err.Error()
 			m.status = "Session observation disconnected"
+			return m, nil
+		}
+		if msg.event.Type == "session.released" {
+			m.closeRemoteObserver()
+			m.running = false
+			m.status = "Session released; reopen with /sessions"
 			return m, nil
 		}
 		m.applyEvent(msg.event)
 		if m.eventResyncPending {
 			m.closeRemoteObserver()
+			m.running = false
 			m.err = "Session event cursor gap; rejoin from /session to resynchronize"
 			return m, nil
 		}
@@ -706,6 +757,10 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				SessionID string `json:"session_id"`
 			}
 			_ = json.Unmarshal(e.Raw, &meta)
+			if m.remoteSessionID != "" && meta.Type != "session.switched" && meta.Type != "session.switch_failed" {
+				continue
+			}
+			before := m.session
 			m.applyEvent(e)
 			if meta.Type == "infra.ready" {
 				ready = true
@@ -713,7 +768,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if meta.Type == "pi.commands.changed" && meta.SessionID == m.session {
 				piCommandsChanged = true
 			}
-			if meta.Type == "session.switched" || meta.Type == "session.redirect" {
+			if (meta.Type == "session.switched" && meta.SessionID == m.session) || (meta.Type == "session.redirect" && m.session != before) {
 				switched = true
 			}
 			if meta.Type == "turn.completed" || meta.Type == "turn.failed" {
@@ -758,7 +813,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			// session's abandoned asks beside the fresh replay and command catalog.
 			retired := m.pendingSessionCmd
 			m.pendingSessionCmd = nil
-			m.status = i18n.T("status.ready_lower")
+			if !m.running {
+				m.status = i18n.T("status.ready_lower")
+			}
 			return m, tea.Batch(receive(m.feed), retired, m.startPagedReplay(), request(m.host, "commands", map[string]any{}))
 		}
 		if reject := m.pendingAskReject; reject != "" {
@@ -800,6 +857,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.name == "session_catalog" {
 			return m, m.applySessionCatalogReply(msg)
 		}
+		isSwitch := msg.name == "switch_session" || msg.name == "new_session"
 		if msg.err != nil {
 			m.err = msg.name + ": " + msg.err.Error()
 			if msg.name == "turn_start" {
@@ -807,11 +865,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.aborting = false
 				m.followups = nil
 			}
-			if msg.name == "switch_session" {
-				// The switch never started server-side: release the choose latch
-				// instead of waiting for a session.switched that cannot come.
-				m.switchInFlight = ""
-				m.status = i18n.T("status.ready_lower")
+			if isSwitch {
+				m.sessionSwitchFailed()
 			}
 			return m, nil
 		}
@@ -825,6 +880,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = msg.name + ": " + failure.Error
 			if msg.name == "turn_start" {
 				m.running = false
+			}
+			if isSwitch {
+				m.sessionSwitchFailed()
 			}
 			return m, nil
 		}
@@ -1035,15 +1093,17 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
-		if msg.name == "switch_session" || msg.name == "new_session" {
+		if isSwitch {
 			var ack struct {
 				Status string `json:"status"`
 			}
 			if json.Unmarshal(msg.payload, &ack) == nil && ack.Status == "switching" {
 				// The runtime composes the target in the background; the picker's job
 				// is done and `session.switched` completes the switch as an event.
-				m.closeSessionPicker()
-				m.status = i18n.T("status.loading_session")
+				if m.switchInFlight != "" {
+					m.closeSessionPicker()
+					m.status = i18n.T("status.loading_session")
+				}
 				return m, nil
 			}
 			var payload struct {
@@ -1052,9 +1112,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if json.Unmarshal(msg.payload, &payload) == nil && payload.SessionID != "" {
 				// A synchronous host reply: retire the picker and its epoch so the
 				// window cannot be chosen from twice, then restart the replay.
-				m.switchInFlight = ""
 				m.closeSessionPicker()
-				retired := m.retireSessionPresentation()
+				retired := m.finishSessionSwitch()
 				m.session = payload.SessionID
 				m.welcomeHidden = msg.name != "new_session"
 				m.snapshotSurface(msg.payload)
@@ -1072,6 +1131,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.followups = nil
 				return m, tea.Batch(retired, m.startPagedReplay(), request(m.host, "commands", map[string]any{}))
 			}
+			m.sessionSwitchFailed()
+			m.err = "invalid session switch reply"
+			return m, nil
 		}
 		if msg.name == "switch_workspace" {
 			// A successful workspace switch retires the picker that asked for it.
@@ -1217,6 +1279,11 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key == "ctrl+c" {
 			return m, tea.Quit
+		}
+		if key == "ctrl+l" {
+			// Manual repair for a terminal that dropped our cells (lock screen,
+			// display switch) without telling us.
+			return m, repaintScreen
 		}
 		if m.searchPanelKey(msg) {
 			return m, nil
@@ -1427,7 +1494,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Pi shortcuts run only when the composer is not holding an input.
 		// Reserve native exit/turn-control bindings before checking extensions.
-		if key != "ctrl+c" && key != "esc" && key != "ctrl+o" && key != "ctrl+t" && m.textarea.Value() == "" {
+		if m.remoteSessionID == "" && m.switchInFlight == "" && key != "ctrl+c" && key != "esc" && key != "ctrl+o" && key != "ctrl+t" && m.textarea.Value() == "" {
 			if shortcut := m.piShortcutCommand(key); shortcut != nil {
 				return m, shortcut
 			}
@@ -1467,6 +1534,10 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshTranscript()
 			return m, nil
 		case "esc":
+			if m.remoteSessionID != "" && m.running {
+				m.err = "cannot stop a read-only Session from this window"
+				return m, nil
+			}
 			if m.host != nil && m.running {
 				if m.aborting {
 					// One abort is already in flight; re-issuing per press only floods
@@ -1488,7 +1559,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.status = i18n.T("status.ready_lower")
 				return m, nil
 			}
-			if m.host != nil && !m.lastEscape.IsZero() && time.Since(m.lastEscape) < 500*time.Millisecond {
+			if m.host != nil && m.remoteSessionID == "" && !m.lastEscape.IsZero() && time.Since(m.lastEscape) < 500*time.Millisecond {
 				m.lastEscape = time.Time{}
 				return m, request(m.host, "rewind_points", map[string]any{})
 			}
@@ -1537,15 +1608,17 @@ func (m *model) submitEditor() tea.Cmd {
 		m.err = m.runtimeUnavailableReason()
 		return nil
 	}
+	command := strings.Fields(value)[0]
 	if m.remoteSessionID != "" {
-		// No foreign Session writer is ever created locally, including
-		// after the remote socket drops. The observer
-		// may reopen /session but cannot submit turns or approvals.
-		if strings.HasPrefix(value, "/session") {
-			m.textarea.Reset()
-			return m.command(value)
+		switch command {
+		case "/session", "/sessions", "/new", "/exit", "/quit":
+		default:
+			m.err = "this Session belongs to another runtime (read-only); use /sessions or /new"
+			return nil
 		}
-		m.err = "this Session belongs to another runtime (read-only); use /session to switch"
+	}
+	if m.switchInFlight != "" && command != "/exit" && command != "/quit" {
+		m.err = "a Session switch is already in progress"
 		return nil
 	}
 	m.textarea.Remember(value)
@@ -1729,8 +1802,10 @@ func (m *model) command(value string) tea.Cmd {
 		m.nextPicker = "efforts"
 		return request(m.host, "models", map[string]any{})
 	case "/new":
-		// The backend shares switch_session, but a fresh draft must not read as
-		// resuming a conversation.
+		if m.switchInFlight != "" {
+			return nil
+		}
+		m.switchInFlight = freshSessionSwitch
 		return requestAs(m.host, "new_session", "switch_session", map[string]any{})
 	case "/login":
 		if len(parts) > 1 && parts[1] == "magpie" {
@@ -1750,7 +1825,7 @@ func (m *model) command(value string) tea.Cmd {
 		if len(parts) > 1 {
 			return request(m.host, "logout", map[string]any{"provider": parts[1]})
 		}
-	case "/sessions":
+	case "/session", "/sessions":
 		// One bounded page of session_catalog metadata; the whole-list `sessions`
 		// reply stays supported for hosts that still answer it.
 		return m.openSessionPicker()
@@ -1874,7 +1949,7 @@ func (m *model) applyEvent(e wire.Event) {
 		m.err = "invalid event: " + err.Error()
 		return
 	}
-	if (m.eventResyncPending || m.eventResyncAwaitingSnapshot) && frame.Type != "session.snapshot" {
+	if (m.eventResyncPending || m.eventResyncAwaitingSnapshot) && frame.Type != "session.snapshot" && frame.Type != "session.switched" && frame.Type != "session.switch_failed" {
 		return
 	}
 	if frame.SessionID != "" {
@@ -1888,7 +1963,7 @@ func (m *model) applyEvent(e wire.Event) {
 			return
 		}
 	}
-	if frame.SessionID == m.session && frame.RuntimeEpoch != "" {
+	if frame.SessionID == m.session && frame.RuntimeEpoch != "" && frame.Type != "session.switched" && frame.Type != "session.switch_failed" {
 		if frame.Type != "session.snapshot" && m.runtimeEpoch != "" && frame.RuntimeEpoch != m.runtimeEpoch {
 			m.eventResyncPending = true
 			return
@@ -2131,34 +2206,20 @@ func (m *model) applyEvent(e wire.Event) {
 		m.switchInFlight = ""
 		m.status = i18n.T("status.session_redirected")
 	case "session.switched":
-		// An acknowledged local switch is the only safe way to retire a
-		// disconnected foreign Session's read-only identity.
-		if m.remoteObserver != nil {
-			_ = m.remoteObserver.Close()
-			m.remoteObserver = nil
-		}
-		if m.remoteReplay != nil {
-			_ = m.remoteReplay.Close(context.Background())
-			m.remoteReplay = nil
-		}
-		m.remoteSessionID = ""
-		// applyEvent cannot return commands, so the ask-cancellation batch rides
-		// pendingSessionCmd and the event pump restarts the paged replay beside it.
 		var data struct {
 			SessionID string          `json:"session_id"`
 			Fresh     bool            `json:"fresh"`
 			Snapshot  json.RawMessage `json:"snapshot"`
 		}
 		if err := json.Unmarshal(e.Raw, &data); err != nil || data.SessionID == "" {
+			m.sessionSwitchFailed()
 			m.err = "invalid session.switched event"
 			return
 		}
-		m.switchInFlight = ""
-		m.aborting = false
-		m.pendingSessionCmd = m.retireSessionPresentation()
-		m.eventCursor = 0
-		m.eventResyncPending = false
-		m.eventResyncAwaitingSnapshot = false
+		if m.switchInFlight != "" && m.switchInFlight != freshSessionSwitch && m.switchInFlight != data.SessionID {
+			return
+		}
+		m.pendingSessionCmd = m.finishSessionSwitch()
 		m.session = data.SessionID
 		m.requestTitle()
 		// A brand-new session shows the welcome; resuming a journal keeps working
@@ -2178,26 +2239,42 @@ func (m *model) applyEvent(e wire.Event) {
 		m.followups = nil
 		if len(data.Snapshot) > 0 {
 			m.snapshotSurface(data.Snapshot)
+			var state struct {
+				Busy bool `json:"busy"`
+			}
+			if json.Unmarshal(data.Snapshot, &state) == nil {
+				m.running = state.Busy
+			}
 		}
 		m.status = i18n.T("status.loading_transcript")
+		if m.running {
+			m.status = i18n.T("status.working_lower")
+		}
 	case "session.switch_failed":
 		var data struct {
 			Target string `json:"target"`
 			Detail string `json:"detail"`
 		}
-		m.switchInFlight = ""
-		m.status = i18n.T("status.ready_lower")
-		if json.Unmarshal(e.Raw, &data) == nil && data.Detail != "" {
-			m.err = "switch_session: " + data.Detail
-		} else {
-			m.err = "switch_session failed"
+		if json.Unmarshal(e.Raw, &data) != nil {
+			m.sessionSwitchFailed()
+			m.err = "invalid session switch failure"
+			return
 		}
+		if data.Target != "" && m.switchInFlight != "" && data.Target != m.switchInFlight {
+			return
+		}
+		m.sessionSwitchFailed()
+		m.err = "switch_session: " + data.Detail
 	case "session.snapshot":
 		m.running = frame.Busy
 		// The runtime's busy flag is authoritative: a snapshot settles the abort
 		// posture either way.
 		m.aborting = m.aborting && frame.Busy
 	case "ui.request":
+		if m.remoteSessionID != "" {
+			m.protocolNotice("Session has a pending input request in its owner window")
+			return
+		}
 		if frame.RequestID == "" {
 			m.err = "ui.request missing request_id"
 			return

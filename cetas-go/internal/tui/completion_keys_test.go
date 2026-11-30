@@ -26,9 +26,14 @@ func TestSlashCompletionEnterSubmitsInOnePhysicalKey(t *testing.T) {
 			if cmd == nil {
 				t.Fatal("Enter completed the command but did not submit it")
 			}
-			result, ok := cmd().(commandResult)
-			if !ok || result.name != "new_session" {
-				t.Fatalf("wrong command dispatch: %#v", result)
+			var results []commandResult
+			for _, msg := range cmdMsgs(t, cmd) {
+				if result, ok := msg.(commandResult); ok {
+					results = append(results, result)
+				}
+			}
+			if len(results) != 1 || results[0].name != "new_session" {
+				t.Fatalf("wrong command dispatch: %#v", results)
 			}
 			if state.textarea.Value() != "" || state.modal != "" || len(state.transcript) != 0 {
 				t.Fatalf("slash command left a draft or became a user turn: draft=%q modal=%q transcript=%#v", state.textarea.Value(), state.modal, state.transcript)
