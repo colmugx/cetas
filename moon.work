@@ -73,6 +73,7 @@ members = [
   "./extension/posoco-kit-deepseek",
   "./extension/posoco-kit-delegation",
   "./extension/posoco-kit-events",
+  "./extension/posoco-kit-keychain",
   "./extension/posoco-kit-lody",
   "./extension/posoco-kit-model-management",
   "./extension/posoco-kit-paseo",

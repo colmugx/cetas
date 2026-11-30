@@ -1,7 +1,7 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/http",
+  "moonbitlang/async@0.22.11",
+  "moonbitlang/async@0.22.11/http",
   "moonbitlang/core/encoding/percent",
   "moonbitlang/core/env",
   "moonbitlang/core/json",

@@ -26,7 +26,7 @@ import {
   "colmugx/cetas-extras@0.1.0",
   "colmugx/posoco-ext-context@0.2.0",
   "posoco/ext-llm@0.2.0",
-  "moonbitlang/x@0.5.5",
+  "moonbitlang/x@0.5.9",
   "posoco/devkit@0.4.1",
   "posoco/ext-oauth@0.1.0",
   "colmugx/cetas-ext-forme@0.2.0",
