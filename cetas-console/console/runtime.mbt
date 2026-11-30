@@ -28,6 +28,7 @@ pub struct ConsoleConfig {
   /// environment-gated, so the cost inside a non-herdr pane is one probe.
   herdr_presence : Bool
   session_backend : ConsoleSessionBackend?
+  session_leases : Bool
 }
 
 ///|
@@ -41,6 +42,7 @@ pub fn console_config(
   permission_mode~ : @permission.PermissionMode = @permission.PermissionMode::WorkspaceWrite,
   herdr_presence~ : Bool = false,
   session_backend~ : ConsoleSessionBackend? = None,
+  session_leases~ : Bool = false,
 ) -> ConsoleConfig {
   {
     fs,
@@ -52,6 +54,7 @@ pub fn console_config(
     permission_mode,
     herdr_presence,
     session_backend,
+    session_leases,
   }
 }
 
@@ -100,7 +103,10 @@ priv struct SessionHandle {
   /// Native session-lifetime scope owner: the close signal that lets
   /// `Agent::run_scoped` retire when the host shuts the session down. `None`
   /// when the projection is off or the scope could not be activated.
-  close : @aqueue.Queue[Unit]?
+  close : NativeSessionScope?
+  lease : @fs.File?
+  mut retiring : Bool
+  mut operations : Int32
 }
 
 ///|
@@ -152,6 +158,7 @@ pub struct ConsoleRuntime {
   /// not silently drop reporting.
   herdr_presence : Bool
   session_backend : ConsoleSessionBackend?
+  session_leases : Bool
   /// Host I/O task group (MCP connections, provider tool planes).
   group : @async.TaskGroup
   /// Session-lifetime task group on posoco's core-async stack: the quota
@@ -185,6 +192,9 @@ pub struct ConsoleRuntime {
   /// host may terminate that group the moment the sweep is done — spawning
   /// on a terminated group aborts the process.
   mut composing_handles : Int32
+  handle_lifecycle : @async.Mutex
+  navigation : @async.Mutex
+  mut idle_sweep_running : Bool
 }
 
 ///|
@@ -302,7 +312,7 @@ pub fn ConsoleRuntime::observe_session_json(
 ) -> Json {
   for _, workspace in self.workspaces {
     match workspace.handles.get(session_id) {
-      Some(handle) => {
+      Some(handle) if !handle.retiring => {
         let cursor = self.hub.current_cursor(session_id)
         return Json::object(
           Map::from_array([
@@ -323,16 +333,25 @@ pub fn ConsoleRuntime::observe_session_json(
           ]),
         )
       }
-      None => ()
+      _ => ()
     }
   }
   Json::object({
     "error": Json::string("Session is not composed in this Runtime"),
-    // Machine-readable twin of the message above: bridge clients turn it
-    // into a typed reject so a viewer can fall back to composing this
-    // Session locally (no live writer exists for it).
+    // A refusal only describes this runtime; it does not grant writer ownership.
     "code": Json::string("session_not_composed"),
   })
+}
+
+///|
+pub async fn ConsoleRuntime::observe_live_session_json(
+  self : ConsoleRuntime,
+  session_id : String,
+) -> Json {
+  if self.session_leases && self.sweep_detached_sessions() {
+    self.schedule_idle_sweep()
+  }
+  self.observe_session_json(session_id)
 }
 
 ///|
@@ -342,14 +361,14 @@ async fn ConsoleRuntime::resolve_handle(
   self : ConsoleRuntime,
   session_id : String?,
 ) -> Result[SessionHandle, String] noraise {
+  if self.stopping {
+    return Err("runtime is shutting down")
+  }
   let workspace = self.active()
-  match session_id {
-    Some(id) =>
-      match workspace.handles.get(id) {
-        Some(handle) => Ok(handle)
-        None => self.compose_handle(workspace, id)
-      }
-    None => Ok(workspace.active())
+  let id = session_id.unwrap_or(workspace.active_id)
+  match workspace.handles.get(id) {
+    Some(handle) if !handle.retiring => Ok(handle)
+    _ => self.compose_handle(workspace, id)
   }
 }
 
@@ -379,8 +398,22 @@ async fn release_handle_scope(handle : SessionHandle) -> Unit {
     None => ()
   }
   match handle.close {
-    Some(close) => ignore(close.try_put(()) catch { _ => false })
+    Some(scope) => {
+      ignore(scope.close.try_put(()))
+      match scope.task.wait() {
+        Ok(_) => ()
+        Err(detail) =>
+          raise SessionLeaseUnavailable("session shutdown failed: " + detail)
+      }
+    }
     None => handle.agent.shutdown()
+  }
+}
+
+///|
+fn close_session_lease(lease : @fs.File?) -> Unit {
+  if lease is Some(file) {
+    file.close()
   }
 }
 
@@ -415,10 +448,27 @@ async fn ConsoleRuntime::compose_handle(
   workspace : WorkspaceRuntime,
   session_id : String,
 ) -> Result[SessionHandle, String] noraise {
-  // Fast refusal: never start a fresh composition once the shutdown sweep
-  // has begun (the mid-compose window is handled after the protected region).
+  self.handle_lifecycle.acquire()
+  defer self.handle_lifecycle.release()
+  self.compose_handle_locked(workspace, session_id)
+}
+
+///|
+async fn ConsoleRuntime::compose_handle_locked(
+  self : ConsoleRuntime,
+  workspace : WorkspaceRuntime,
+  session_id : String,
+  inherited_lease~ : @fs.File? = None,
+) -> Result[SessionHandle, String] noraise {
   if self.stopping {
     return Err("runtime is shutting down")
+  }
+  if workspace.handles.get(session_id) is Some(handle) {
+    return if handle.retiring {
+      Err("session is retiring: " + session_id)
+    } else {
+      Ok(handle)
+    }
   }
   match workspace.catalog.check_id(session_id) {
     Err(reason) => return Err(reason)
@@ -428,62 +478,55 @@ async fn ConsoleRuntime::compose_handle(
     Err(reason) => return Err(reason)
     Ok(_) => ()
   }
-  // Registered for shutdown_all's drain (see begin_composing).
   self.begin_composing()
   defer self.end_composing()
-  // Composition suspends on disk I/O, so a shutdown can land mid-compose:
-  // `shutdown_all` may already have swept the workspace's handles. Protect
-  // the compose-and-decide region, then either install the handle or — once
-  // stopping — release the fresh scope instead of parking it on a close
-  // signal nobody will ever send.
-  let handle : Result[SessionHandle, String] = @async.protect_from_cancel(async fn() {
-    Ok(
-      compose_session_agent(
-        self.fs,
-        self.home,
-        workspace.cwd,
-        self.group,
-        self.lifetime_group,
-        workspace.platform,
-        workspace.backend,
-        self.hub,
-        self.ui_registry,
-        workspace.permission_mode,
-        self.label,
-        self.protocol,
-        self.native_ui,
-        self.native_pi_enabled,
-        self.herdr_presence,
-        session_id,
-      ),
-    ) catch {
-      error => Err(error.to_string())
+  @async.protect_from_cancel(async fn() {
+    let lease = if self.session_leases && inherited_lease is None {
+      Some(acquire_session_lease(self.home, session_id))
+    } else {
+      inherited_lease
     }
-  }) catch {
-    error => return Err(error.to_string())
-  }
-  match handle {
-    Ok(handle) => {
-      if self.stopping {
-        release_handle_scope(handle) catch {
-          _ => ()
-        }
-        return Err("runtime is shutting down")
-      }
-      match workspace.handles.get(session_id) {
-        Some(installed) => {
-          release_handle_scope(handle) catch {
-            _ => ()
-          }
-          Ok(installed)
-        }
-        None => {
+    errdefer (if inherited_lease is None { close_session_lease(lease) })
+    let handle = compose_session_agent(
+      self.fs,
+      self.home,
+      workspace.cwd,
+      self.group,
+      self.lifetime_group,
+      workspace.platform,
+      workspace.backend,
+      self.hub,
+      self.ui_registry,
+      workspace.permission_mode,
+      self.label,
+      self.protocol,
+      self.native_ui,
+      self.native_pi_enabled,
+      self.herdr_presence,
+      session_id,
+      lease,
+    )
+    if self.stopping {
+      release_handle_scope(handle) catch {
+        error => {
           workspace.handles[session_id] = handle
-          Ok(handle)
+          handle.retiring = true
+          return Err("session shutdown failed: " + error.to_string())
         }
       }
+      if inherited_lease is None {
+        close_session_lease(lease)
+      }
+      return Err("runtime is shutting down")
     }
-    Err(reason) => Err(reason)
+    workspace.handles[session_id] = handle
+    if self.session_leases {
+      self.schedule_idle_sweep()
+    }
+    Ok(handle)
+  }) catch {
+    SessionLeaseUnavailable(detail) => Err(detail)
+    error => Err(error.to_string())
   }
 }
 
@@ -515,8 +558,8 @@ pub async fn ConsoleRuntime::start_turn(
     Ok(handle) => handle
     Err(message) => return Err(message)
   }
-  if handle.busy {
-    return Err("a turn is already running in this session")
+  if handle.busy || handle.operations != 0 {
+    return Err("a turn or session operation is already running")
   }
   let prompt = prompt.trim().to_owned()
   if prompt.is_empty() && images.is_empty() {
@@ -595,6 +638,7 @@ async fn compose_session_agent(
   native_pi_enabled : Bool,
   herdr_presence : Bool,
   session_id : String,
+  lease : @fs.File?,
 ) -> SessionHandle {
   let warn = async fn(text : String) noraise {
     if native_ui {
@@ -725,6 +769,7 @@ async fn compose_session_agent(
         ),
       )
       children = Some(meter)
+      observer.children = children
     }
     None => ()
   }
@@ -779,6 +824,9 @@ async fn compose_session_agent(
     pi_guest,
     children,
     close,
+    lease,
+    retiring: false,
+    operations: 0,
   }
 }
 
@@ -787,27 +835,15 @@ pub async fn ConsoleRuntime::switch_session(
   self : ConsoleRuntime,
   session_id : String,
 ) -> Result[String, String] noraise {
+  self.navigation.acquire()
+  defer self.navigation.release()
   let workspace = self.active()
-  if workspace.handles.get(session_id) is Some(handle) {
-    workspace.active_id = session_id
-    emit_handle_snapshot(workspace, handle)
-    // Cached activation: the host retired its presentation on the switch and
-    // never saw this bar's earlier renders, so re-project the current
-    // registry. Bar after snapshot: entries are presentation, the snapshot
-    // feeds the host's model/permission fields.
-    handle.statusbar.republish()
-    self.retire_idle_handles(workspace)
-    return Ok(session_id)
-  }
   let handle = match self.compose_handle(workspace, session_id) {
     Ok(handle) => handle
     Err(message) => return Err(message)
   }
   workspace.active_id = session_id
   emit_handle_snapshot(workspace, handle)
-  // A fresh composition renders its backlog before the host's
-  // `session.switched` retires the presentation; re-project so the strip
-  // survives the switch instead of waiting for the next segment op.
   handle.statusbar.republish()
   self.retire_idle_handles(workspace)
   Ok(session_id)
@@ -848,6 +884,8 @@ fn session_handle_retirable(handle : SessionHandle) -> Bool {
     Some(meter) => meter.live_count()
     None => 0
   }
+  handle.operations == 0 &&
+  handle.agent.control().active_run_id() is None &&
   handle_retirable(
     handle.busy,
     questions_open,
@@ -857,41 +895,131 @@ fn session_handle_retirable(handle : SessionHandle) -> Bool {
 }
 
 ///|
-/// Retire idle non-active handles above the retention ceiling. Retirement is
-/// the same scope release `shutdown_all` performs — the parked `run_scoped`
-/// owner, not a racing `shutdown` call, owns the agent's teardown — and the
-/// retired session stays resumable: its journal is on disk and a later switch
-/// recomposes the handle. The active session and every handle with live work
-/// are always kept.
+fn ConsoleRuntime::session_is_attached(
+  self : ConsoleRuntime,
+  workspace : WorkspaceRuntime,
+  id : String,
+) -> Bool {
+  if workspace.cwd == self.active_cwd && workspace.active_id == id {
+    return true
+  }
+  for _, surface in self.surfaces {
+    if surface.cwd == workspace.cwd && surface.session_id == id {
+      return true
+    }
+  }
+  false
+}
+
+///|
+async fn ConsoleRuntime::retire_handle(
+  self : ConsoleRuntime,
+  workspace : WorkspaceRuntime,
+  handle : SessionHandle,
+) -> Unit noraise {
+  handle.retiring = true
+  @async.protect_from_cancel(async fn() {
+    release_handle_scope(handle)
+    close_session_lease(handle.lease)
+    workspace.handles.remove(handle.session_id)
+    if self.session_leases {
+      self.emit_host_event(handle.session_id, "session.released")
+    }
+  }) catch {
+    error =>
+      self.hub.native_warning(
+        handle.session_id,
+        "session retirement failed: " + error.to_string(),
+      )
+  }
+}
+
+///|
+async fn ConsoleRuntime::sweep_detached_sessions(
+  self : ConsoleRuntime,
+) -> Bool noraise {
+  self.handle_lifecycle.acquire()
+  defer self.handle_lifecycle.release()
+  if self.stopping {
+    return false
+  }
+  let mut pending = false
+  for _, workspace in self.workspaces {
+    let victims : Array[SessionHandle] = []
+    for id, handle in workspace.handles {
+      if handle.retiring || self.session_is_attached(workspace, id) {
+        continue
+      }
+      if session_handle_retirable(handle) && !self.ui_registry.has_session(id) {
+        victims.push(handle)
+      } else {
+        pending = true
+      }
+    }
+    for handle in victims {
+      let id = handle.session_id
+      if !self.session_is_attached(workspace, id) &&
+        session_handle_retirable(handle) &&
+        !self.ui_registry.has_session(id) {
+        self.retire_handle(workspace, handle)
+      } else {
+        pending = true
+      }
+    }
+  }
+  pending
+}
+
+///|
+fn ConsoleRuntime::schedule_idle_sweep(self : ConsoleRuntime) -> Unit {
+  if !self.session_leases || self.stopping || self.idle_sweep_running {
+    return
+  }
+  self.idle_sweep_running = true
+  self.group.spawn_bg(async fn() {
+    defer {
+      self.idle_sweep_running = false
+    }
+    while !self.stopping && self.sweep_detached_sessions() {
+      @async.sleep(250)
+    }
+  })
+}
+
+///|
 async fn ConsoleRuntime::retire_idle_handles(
   self : ConsoleRuntime,
   workspace : WorkspaceRuntime,
 ) -> Unit noraise {
+  if self.session_leases {
+    if self.sweep_detached_sessions() {
+      self.schedule_idle_sweep()
+    }
+    return
+  }
+  self.handle_lifecycle.acquire()
+  defer self.handle_lifecycle.release()
   if self.stopping || workspace.handles.length() <= MAX_RETAINED_SESSION_HANDLES {
     return
   }
-  let victims : Array[String] = []
+  let victims : Array[SessionHandle] = []
   for id, handle in workspace.handles {
     if workspace.handles.length() - victims.length() <=
       MAX_RETAINED_SESSION_HANDLES {
       break
     }
-    if id == workspace.active_id {
-      continue
-    }
-    if session_handle_retirable(handle) {
-      victims.push(id)
+    if id != workspace.active_id &&
+      !self.session_is_attached(workspace, id) &&
+      !handle.retiring &&
+      session_handle_retirable(handle) {
+      victims.push(handle)
     }
   }
-  for id in victims {
-    match workspace.handles.get(id) {
-      Some(handle) => {
-        release_handle_scope(handle) catch {
-          _ => ()
-        }
-        workspace.handles.remove(id)
-      }
-      None => ()
+  for handle in victims {
+    if handle.session_id != workspace.active_id &&
+      !self.session_is_attached(workspace, handle.session_id) &&
+      session_handle_retirable(handle) {
+      self.retire_handle(workspace, handle)
     }
   }
 }
@@ -900,7 +1028,7 @@ async fn ConsoleRuntime::retire_idle_handles(
 pub async fn ConsoleRuntime::new_session(
   self : ConsoleRuntime,
 ) -> Result[String, String] noraise {
-  let session_id = @cetas_core.mint_session_id()
+  let session_id = mint_console_session_id(self.session_leases)
   self.switch_session(session_id)
 }
 
@@ -911,6 +1039,7 @@ pub async fn ConsoleRuntime::new_session(
 async fn release_workspace_scopes(workspace : WorkspaceRuntime) -> Unit {
   for _, handle in workspace.handles {
     release_handle_scope(handle)
+    close_session_lease(handle.lease)
   }
 }
 
@@ -921,13 +1050,20 @@ pub async fn ConsoleRuntime::switch_workspace(
   self : ConsoleRuntime,
   cwd : String,
 ) -> Result[String, String] noraise {
+  self.navigation.acquire()
+  defer self.navigation.release()
   if self.stopping {
     return Err("runtime is shutting down")
   }
   let normalized = @fs_session.normalize_cwd(cwd)
-  if self.workspaces.contains(normalized) {
+  if self.workspaces.get(normalized) is Some(workspace) {
+    match self.compose_handle(workspace, workspace.active_id) {
+      Ok(_) => ()
+      Err(detail) => return Err(detail)
+    }
     self.active_cwd = normalized
     self.emit_active_snapshot()
+    self.retire_idle_handles(workspace)
     return Ok(normalized)
   }
   // The first-session build inside the workspace touches the lifetime group;
@@ -951,6 +1087,7 @@ pub async fn ConsoleRuntime::switch_workspace(
           self.native_pi_enabled,
           self.herdr_presence,
           self.session_backend,
+          self.session_leases,
         ),
       ) catch {
         error => Err(error.to_string())
@@ -977,6 +1114,7 @@ pub async fn ConsoleRuntime::switch_workspace(
       self.sync_registry()
       self.active_cwd = normalized
       self.emit_active_snapshot()
+      self.retire_idle_handles(workspace)
       Ok(normalized)
     }
   }
@@ -996,6 +1134,8 @@ pub async fn ConsoleRuntime::resume_workspace_session(
   session_id : String,
   permission : String?,
 ) -> Result[String, String] noraise {
+  self.navigation.acquire()
+  defer self.navigation.release()
   if self.stopping {
     return Err("runtime is shutting down")
   }
@@ -1035,6 +1175,7 @@ pub async fn ConsoleRuntime::resume_workspace_session(
               self.native_pi_enabled,
               self.herdr_presence,
               self.session_backend,
+              self.session_leases,
             ),
           ) catch {
             error => Err(error.to_string())
@@ -1059,19 +1200,26 @@ pub async fn ConsoleRuntime::resume_workspace_session(
       }
     }
   }
-  let handle = match workspace.handles.get(session_id) {
-    Some(handle) => handle
-    None =>
-      match self.compose_handle(workspace, session_id) {
-        Ok(handle) => handle
-        Err(reason) => return Err(reason)
+  let handle = match self.compose_handle(workspace, session_id) {
+    Ok(handle) => handle
+    Err(reason) => {
+      if !self.workspaces.contains(normalized) {
+        release_workspace_scopes(workspace) catch {
+          error =>
+            self.hub.native_warning(
+              session_id,
+              "workspace retirement failed: " + error.to_string(),
+            )
+        }
       }
+      return Err(reason)
+    }
   }
   workspace.active_id = session_id
   self.workspaces[normalized] = workspace
   self.registry = self.registry.filter(registered => registered != normalized)
-  self.sync_registry()
   self.active_cwd = normalized
+  self.sync_registry()
   emit_handle_snapshot(workspace, handle)
   self.retire_idle_handles(workspace)
   Ok(session_id)
@@ -1087,6 +1235,9 @@ pub async fn ConsoleRuntime::prefetch_session(
   session_id : String,
 ) -> Result[String, String] noraise {
   let workspace = self.active()
+  if self.session_leases {
+    return workspace.catalog.check_id(session_id).map(fn(_) { session_id })
+  }
   if workspace.handles.get(session_id) is Some(_) {
     return Ok(session_id)
   }
@@ -1202,6 +1353,10 @@ pub async fn ConsoleRuntime::switch_model(
     Ok(handle) => handle
     Err(message) => return Err(message)
   }
+  handle.operations += 1
+  defer {
+    handle.operations -= 1
+  }
   if handle.busy {
     return Err("a turn is already running in this session")
   }
@@ -1240,6 +1395,10 @@ pub async fn ConsoleRuntime::select_effort(
   let handle = match self.resolve_handle(session_id) {
     Ok(handle) => handle
     Err(message) => return Err(message)
+  }
+  handle.operations += 1
+  defer {
+    handle.operations -= 1
   }
   if handle.busy {
     return Err("a turn is already running in this session")
@@ -1615,6 +1774,7 @@ async fn build_workspace(
   native_pi_enabled : Bool,
   herdr_presence : Bool,
   backend : ConsoleSessionBackend?,
+  session_leases : Bool,
 ) -> WorkspaceRuntime {
   let warn = workspace_warn(hub, native_ui, label)
   let platform = @cetas_core.build_cetas_platform(
@@ -1626,7 +1786,13 @@ async fn build_workspace(
     label~,
     warn~,
   )
-  let first_session_id = @cetas_core.mint_session_id()
+  let first_session_id = mint_console_session_id(session_leases)
+  let lease = if session_leases {
+    Some(acquire_session_lease(home, first_session_id))
+  } else {
+    None
+  }
+  errdefer close_session_lease(lease)
   let ui_port : &@posoco.UiPort = HubUiPort::new(
     hub,
     ui_registry,
@@ -1735,6 +1901,7 @@ async fn build_workspace(
         ),
       )
       first_children = Some(meter)
+      observer.children = first_children
     }
     None => ()
   }
@@ -1781,6 +1948,9 @@ async fn build_workspace(
     pi_guest,
     children: first_children,
     close,
+    lease,
+    retiring: false,
+    operations: 0,
   }
   let zoo = collect_zoo(session.exts, tail_exts)
   let skills = compose_skills_catalog(
@@ -1837,6 +2007,7 @@ pub async fn compose_console_runtime(
     config.native_pi_enabled,
     config.herdr_presence,
     backend,
+    config.session_leases,
   )
   let workspaces : Map[String, WorkspaceRuntime] = Map::from_array([
     (cwd, first),
@@ -1855,6 +2026,7 @@ pub async fn compose_console_runtime(
     startup_permission: config.permission_mode,
     herdr_presence: config.herdr_presence,
     session_backend: backend,
+    session_leases: config.session_leases,
     group,
     lifetime_group,
     hub,
@@ -1867,6 +2039,9 @@ pub async fn compose_console_runtime(
     replay_cache: NativeReplayCache::new(),
     stopping: false,
     composing_handles: 0,
+    handle_lifecycle: @async.Mutex(),
+    navigation: @async.Mutex(),
+    idle_sweep_running: false,
   }
 }
 
@@ -1889,7 +2064,11 @@ pub async fn ConsoleRuntime::compact_surface_session(
   surface_id : String,
 ) -> Unit {
   match self.resolve_surface_handle(surface_id, None) {
-    Ok(handle) =>
+    Ok(handle) => {
+      handle.operations += 1
+      defer {
+        handle.operations -= 1
+      }
       try {
         let outcome = handle.agent.compact_session(handle.session_id)
         self.hub.emit_to(surface_id, handle.session_id, "compact.finished", extra=[
@@ -1902,6 +2081,7 @@ pub async fn ConsoleRuntime::compact_surface_session(
             ("message", Json::string(error.to_string())),
           ])
       }
+    }
     Err(reason) =>
       self.hub.emit_to(surface_id, "", "protocol.error", extra=[
         ("message", Json::string(reason)),
@@ -1917,7 +2097,18 @@ pub async fn ConsoleRuntime::compact_surface_session(
 pub async fn ConsoleRuntime::compact_active_session(
   self : ConsoleRuntime,
 ) -> Unit {
-  let handle = self.active().active()
+  let id = self.active_session_id()
+  let handle = match self.resolve_handle(Some(id)) {
+    Ok(handle) => handle
+    Err(message) => {
+      self.hub.native_warning(id, message)
+      return
+    }
+  }
+  handle.operations += 1
+  defer {
+    handle.operations -= 1
+  }
   try {
     let outcome = handle.agent.compact_session(handle.session_id)
     println(
@@ -2141,10 +2332,25 @@ pub async fn ConsoleRuntime::rename_session(
   session_id : String,
   name : String,
 ) -> Result[Unit, String] {
+  let workspace = self.active()
+  self.handle_lifecycle.acquire()
+  defer self.handle_lifecycle.release()
+  if self.stopping ||
+    workspace.handles.get(session_id) is Some({ retiring: true, .. }) {
+    return Err("session is stopping")
+  }
   try {
-    self.active().catalog.set_name(session_id, name)
+    let temporary = if self.session_leases &&
+      !workspace.handles.contains(session_id) {
+      Some(acquire_session_lease(self.home, session_id))
+    } else {
+      None
+    }
+    defer close_session_lease(temporary)
+    workspace.catalog.set_name(session_id, name)
     Ok(())
   } catch {
+    SessionLeaseUnavailable(detail) => Err(detail)
     error => Err(error.to_string())
   }
 }
@@ -2269,13 +2475,9 @@ pub async fn ConsoleRuntime::attach_surface(
     Some(value) => value
     None => current.session_id
   }
-  let handle = match workspace.handles.get(target_session) {
-    Some(found) => found
-    None =>
-      match self.compose_handle(workspace, target_session) {
-        Ok(found) => found
-        Err(reason) => return Err(reason)
-      }
+  let handle = match self.compose_handle(workspace, target_session) {
+    Ok(found) => found
+    Err(reason) => return Err(reason)
   }
   self.surfaces[surface_id] = {
     cwd: target_cwd,
@@ -2290,6 +2492,7 @@ pub async fn ConsoleRuntime::attach_surface(
     ("permission", Json::string(permission_mode_name(handle.policy.mode))),
     ("protocol", Json::string(handle.observer.protocol)),
   ])
+  self.schedule_idle_sweep()
   Ok(handle.session_id)
 }
 
@@ -2304,8 +2507,8 @@ pub async fn ConsoleRuntime::start_turn_for_surface(
     Ok(found) => found
     Err(reason) => return Err(reason)
   }
-  if handle.busy {
-    return Err("a turn is already running in this session")
+  if handle.busy || handle.operations != 0 {
+    return Err("a turn or session operation is already running")
   }
   let prompt = prompt.trim().to_owned()
   if prompt.is_empty() {
@@ -2378,8 +2581,8 @@ async fn ConsoleRuntime::resolve_surface_handle(
     return Err("session id does not match this surface attachment")
   }
   match workspace.handles.get(id) {
-    Some(handle) => Ok(handle)
-    None => self.compose_handle(workspace, id)
+    Some(handle) if !handle.retiring => Ok(handle)
+    _ => self.compose_handle(workspace, id)
   }
 }
 
@@ -2421,6 +2624,7 @@ pub fn ConsoleRuntime::unsubscribe_events(
 ) -> Unit {
   self.surfaces.remove(id)
   self.hub.unsubscribe(id)
+  self.schedule_idle_sweep()
 }
 
 ///|
@@ -2543,6 +2747,8 @@ pub async fn ConsoleRuntime::shutdown_all(self : ConsoleRuntime) -> Unit {
   // a handle added after this sweep would park on a close signal that no
   // second sweep will ever send.
   self.stopping = true
+  self.handle_lifecycle.acquire()
+  self.handle_lifecycle.release()
   for _, workspace in self.workspaces {
     for _, handle in workspace.handles {
       // A pending or active turn must be interrupted before its session
@@ -2556,6 +2762,7 @@ pub async fn ConsoleRuntime::shutdown_all(self : ConsoleRuntime) -> Unit {
       // `shutdown` here as well would race it, so the signal is the whole
       // hand-off. The host task group drains the parked owner on exit.
       release_handle_scope(handle)
+      close_session_lease(handle.lease)
     }
   }
   // In-flight compositions settle before the sweep returns. Their protected

@@ -56,7 +56,11 @@ pub async fn ConsoleRuntime::pi_guest_append_entries(
   }
   for _, workspace in self.workspaces {
     match workspace.handles.get(session_id) {
-      Some(handle) => {
+      Some(handle) if !handle.retiring => {
+        handle.operations += 1
+        defer {
+          handle.operations -= 1
+        }
         if handle.busy {
           return Err("Pi session is busy; retry after the native turn")
         }
@@ -132,7 +136,7 @@ pub async fn ConsoleRuntime::pi_guest_append_entries(
             Err("Pi custom entry persist failed: " + error.to_string())
         }
       }
-      None => ()
+      _ => ()
     }
   }
   Err("Pi guest session not found: " + session_id)

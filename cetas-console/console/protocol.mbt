@@ -340,6 +340,7 @@ priv struct ConsoleObserver {
   native_ui : Bool
   mut turn_count : Int32
   mut step_count : Int32
+  mut children : NativeChildMeter?
 }
 
 ///|
@@ -359,6 +360,7 @@ fn ConsoleObserver::new(
     native_ui,
     turn_count: 0,
     step_count: 0,
+    children: None,
   }
 }
 
@@ -752,6 +754,11 @@ impl @posoco.Observer for ConsoleObserver with fn on_event(
     // need the source, the event scope and the call/child attribution; the
     // web host renders subagents from its own envelopes instead.
     @posoco.TurnEvent::Custom(source~, label~, data~) => {
+      if source == "posoco.tasks" &&
+        label == "background_outcome_ready" &&
+        self.children is Some(meter) {
+        meter.settle(data)
+      }
       let extra : Array[(String, Json)] = [
         ("source", Json::string(source)),
         ("label", Json::string(label)),

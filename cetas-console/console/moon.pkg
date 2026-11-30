@@ -43,6 +43,7 @@ import {
   "posoco/ext-oauth" @oauth,
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "moonbitlang/core/random",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/async",
   "moonbitlang/core/async/aqueue",

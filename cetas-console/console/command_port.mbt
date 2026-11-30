@@ -150,13 +150,23 @@ pub async fn ConsoleRuntime::invoke_registered_command(
       ),
     )
   }
+  let handle = self.active().active()
+  if handle.retiring || self.stopping {
+    return console_command_outcome_json(
+      @posoco.CommandOutcome::Failure(reason="session is stopping"),
+    )
+  }
+  handle.operations += 1
+  defer {
+    handle.operations -= 1
+  }
   // `/mcp login <server>` never reaches the ports loop: the bridge's own `mcp`
   // command is read-only and would reject the action.
   match self.mcp_login_outcome(session_id, id, args) {
     Some(outcome) => return console_command_outcome_json(outcome)
     None => ()
   }
-  let ports = self.active().active().agent.commands()
+  let ports = handle.agent.commands()
   for port in ports {
     if port.commands().iter().any(fn(def) { def.id == id }) {
       return console_command_outcome_json(port.invoke(id, args))

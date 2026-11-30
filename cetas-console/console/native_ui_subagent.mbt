@@ -393,6 +393,12 @@ fn native_question_tools(
 }
 
 ///|
+priv struct NativeSessionScope {
+  close : @aqueue.Queue[Unit]
+  task : @async.Task[Result[Unit, String]]
+}
+
+///|
 /// Native session-lifetime task scope.
 ///
 /// Background subagents submit through the Agent-owned task capability, which
@@ -414,13 +420,13 @@ async fn native_scope_owner(
   native_ui~ : Bool,
   label : String,
   body : async (() -> Unit, @aqueue.Queue[Unit]) -> Unit,
-) -> @aqueue.Queue[Unit]? {
+) -> NativeSessionScope? {
   if !native_ui {
     return None
   }
   let close : @aqueue.Queue[Unit] = Queue(kind=Blocking(1))
   let activated : @aqueue.Queue[Result[Unit, String]] = Queue(kind=Blocking(1))
-  group.spawn_bg(async fn() {
+  let task = group.spawn(async fn() {
     let outcome : Result[Unit, String] = Ok(
       body(
         fn() { ignore(activated.try_put(Ok(())) catch { _ => false }) },
@@ -434,9 +440,10 @@ async fn native_scope_owner(
       Err(message) =>
         ignore(activated.try_put(Err(message)) catch { _ => false })
     }
+    outcome
   })
   match activated.get() {
-    Ok(_) => Some(close)
+    Ok(_) => Some({ close, task, })
     Err(message) => {
       @stdio.stderr.write(
         @utf8.encode(label + ": native task scope unavailable: " + message)[:],
@@ -456,7 +463,7 @@ async fn native_session_scope(
   agent : @posoco.Agent,
   native_ui~ : Bool,
   label : String,
-) -> @aqueue.Queue[Unit]? {
+) -> NativeSessionScope? {
   native_scope_owner(group, native_ui~, label, async fn(ready, close) {
     agent.run_scoped(async fn(_agent) {
       ready()
@@ -668,13 +675,34 @@ fn NativeChildMeter::observe(
   event : @subagent_kit.SubagentEvent,
 ) -> Unit {
   match event.event {
+    @posoco.TurnEvent::Custom(
+      source="posoco_ext_subagent",
+      label="background_spawned",
+      data~,
+    ) =>
+      if data is { "task_id": Json::String(task_id), .. } {
+        self.live["task/" + task_id] = true
+      }
+    @posoco.TurnEvent::Custom(
+      source="posoco_ext_subagent",
+      label="background_terminal",
+      data~,
+    ) =>
+      if data is { "task_id": Json::String(task_id), .. } {
+        self.live.remove("task/" + task_id)
+      }
     @posoco.TurnEvent::TurnStarted => self.live[event.child_session] = true
-    // Any terminal — completed, cancelled, failed — retires the child row;
-    // a cancelled child that stayed "live" would block handle retirement.
-    @posoco.TurnEvent::TurnCompleted => self.live.remove(event.child_session)
-    @posoco.TurnEvent::TurnCancelled => self.live.remove(event.child_session)
-    @posoco.TurnEvent::TurnFailed(_) => self.live.remove(event.child_session)
+    @posoco.TurnEvent::TurnCompleted
+    | @posoco.TurnEvent::TurnCancelled
+    | @posoco.TurnEvent::TurnFailed(_) => self.live.remove(event.child_session)
     _ => ()
+  }
+}
+
+///|
+fn NativeChildMeter::settle(self : NativeChildMeter, data : Json) -> Unit {
+  if data is { "task_id": Json::String(task_id), .. } {
+    self.live.remove("task/" + task_id)
   }
 }
 

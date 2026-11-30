@@ -387,7 +387,8 @@ async test "native session scope activates, retires and degrades" {
     }
     // Shutdown path: release the scope so the owner coroutine (and therefore
     // the host group) can drain.
-    assert_true(close.try_put(()) catch { _ => false })
+    assert_true(close.close.try_put(()) catch { _ => false })
+    assert_true(close.task.wait() is Ok(_))
     // A real activation failure (already active / closed scope) surfaces here;
     // the owner must report it and hand back no scope instead of wedging.
     let failing = async fn(_ready : () -> Unit, _close : @aqueue.Queue[Unit]) {
