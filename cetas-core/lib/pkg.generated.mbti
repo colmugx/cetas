@@ -136,6 +136,10 @@ pub fn oauth_error_text(@ext-oauth.OAuthError) -> String
 
 pub fn oauth_factories(@devkit.ExtContext, device_id? : String) -> Array[&@posoco-kit-provider.OAuthFactory]
 
+pub async fn open_credential_store_at(&@posoco-ext-workspace.WorkspaceFs, settings~ : String, state_dir~ : String, file_dir~ : String, product~ : String, keychain? : async (String) -> &@ext-oauth.ProviderCredentialStore raise @error.CompositionError) -> &@ext-oauth.ProviderCredentialStore raise @error.CompositionError
+
+pub async fn open_provider_credential_store(&@posoco-ext-workspace.WorkspaceFs, home~ : String, keychain? : async (String) -> &@ext-oauth.ProviderCredentialStore raise @error.CompositionError) -> &@ext-oauth.ProviderCredentialStore raise @error.CompositionError
+
 pub fn parse_active_decision_model_selection(@json.Json) -> ActiveDecisionSelection? raise @error.CompositionError
 
 pub fn parse_active_model_selection(@json.Json) -> ActiveModelSelection? raise @error.CompositionError
@@ -160,7 +164,9 @@ pub async fn read_active_decision_model_selection(&@posoco-ext-workspace.Workspa
 
 pub async fn read_active_model_selection(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> ActiveModelSelection? raise @error.CompositionError
 
-pub async fn read_credential_snapshot(@posoco-ext-credentials.FileProviderCredentialStore, Array[&@posoco-kit-provider.ProviderFactory], settings~ : Map[String, @json.Json], label? : String) -> ProviderCredentialSnapshot raise @error.CompositionError
+pub async fn read_credential_backend(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> @posoco-ext-credentials.CredentialBackend raise @error.CompositionError
+
+pub async fn read_credential_snapshot(&@ext-oauth.ProviderCredentialStore, Array[&@posoco-kit-provider.ProviderFactory], settings~ : Map[String, @json.Json], label? : String) -> ProviderCredentialSnapshot raise @error.CompositionError
 
 pub async fn read_model_list_cache(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> Result[Map[String, @json.Json], String] noraise
 
@@ -215,6 +221,8 @@ pub fn workflow_settings_from_json(String) -> CetasWorkflowSettings raise @error
 pub async fn write_active_decision_model_selection(&@posoco-ext-workspace.WorkspaceFs, home~ : String, ActiveDecisionSelection?) -> Unit raise @error.CompositionError
 
 pub async fn write_active_model_selection(&@posoco-ext-workspace.WorkspaceFs, home~ : String, ActiveModelSelection) -> Unit raise @error.CompositionError
+
+pub async fn write_credential_backend(&@posoco-ext-workspace.WorkspaceFs, home~ : String, backend~ : @posoco-ext-credentials.CredentialBackend) -> Unit raise @error.CompositionError
 
 pub async fn write_model_list_cache(&@posoco-ext-workspace.WorkspaceFs, home~ : String, String, @json.Json) -> Unit raise @error.CompositionError
 
@@ -299,7 +307,7 @@ pub(all) struct CetasPlatform {
   default_decision_slot_pending : Bool
   persisted_effort : String?
   permission_mode : @posoco-ext-permission.PermissionMode
-  credential_store : @posoco-ext-credentials.FileProviderCredentialStore
+  credential_store : &@ext-oauth.ProviderCredentialStore
   session_store : @posoco-ext-fs-session.JsonlSessionStore
   refreshables : Array[&@posoco-kit-provider.RefreshableProviderFactory]
   refresh_snapshot : ProviderCredentialSnapshot

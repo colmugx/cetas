@@ -114,9 +114,7 @@ pub fn build_cetas_router(
     events~,
     transient_retry~,
     model_metadata=Some(platform.model_metadata),
-    provider_credential_store=Some(
-      platform.credential_store as &@oauth.ProviderCredentialStore,
-    ),
+    provider_credential_store=Some(platform.credential_store),
   )
 }
 

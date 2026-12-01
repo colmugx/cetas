@@ -94,10 +94,7 @@ pub async fn provider_config_source(
     Some(factory) => factory
     None => return None
   }
-  let store = @credentials.FileProviderCredentialStore(
-    fs,
-    credentials_path(home),
-  )
+  let store = open_provider_credential_store(fs, home~)
   let snapshot = read_credential_snapshot(store, [factory], settings~, label~)
   Some(source_for_factory(factory, snapshot))
 }
@@ -459,6 +456,9 @@ pub async fn run_provider_login_flow(
   mint_device_id : () -> String raise @posoco.CommandError,
   note~ : async (String) -> Unit noraise = fn(_ : String) { () },
 ) -> Unit raise @posoco.CommandError {
+  let store = open_provider_credential_store(fs, home~) catch {
+    error => raise @posoco.CommandError::ExecutionFailed(error.to_string())
+  }
   let settings = load_provider_settings(fs, home~, label="cetas.login") catch {
     _ =>
       raise @posoco.CommandError::ExecutionFailed(
@@ -625,11 +625,6 @@ pub async fn run_provider_login_flow(
       "Authentication returned an inconsistent provider or method",
     )
   }
-
-  let store = @credentials.FileProviderCredentialStore(
-    fs,
-    credentials_path(home),
-  )
   store.write(selected_provider, outcome.credential) catch {
     _ =>
       raise @posoco.CommandError::ExecutionFailed(

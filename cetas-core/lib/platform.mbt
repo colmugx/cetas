@@ -42,7 +42,7 @@ pub(all) struct CetasPlatform {
   /// Startup tool-approval posture, resolved by the host and stamped on
   /// every session; never persisted.
   permission_mode : @permission.PermissionMode
-  credential_store : @credentials.FileProviderCredentialStore
+  credential_store : &@oauth.ProviderCredentialStore
   session_store : @fs_session.JsonlSessionStore
   refreshables : Array[&@llm.RefreshableProviderFactory]
   refresh_snapshot : ProviderCredentialSnapshot
@@ -91,10 +91,7 @@ pub async fn build_cetas_platform(
   let ext_ctx = @devkit.ExtContext::default()
   let factories = all_provider_factories(ext_ctx, settings)
   validate_provider_settings(settings, factories)
-  let store = @credentials.FileProviderCredentialStore(
-    fs,
-    credentials_path(home),
-  )
+  let store = open_provider_credential_store(fs, home~)
   let snapshot = read_credential_snapshot(store, factories, settings~, label~)
   let model_cache = match read_model_list_cache(fs, home~) {
     Ok(entries) => entries
@@ -244,7 +241,7 @@ pub async fn load_provider_settings(
 ///|
 /// Read every provider's credential once; missing/unconfigured providers map to no entry.
 pub async fn read_credential_snapshot(
-  store : @credentials.FileProviderCredentialStore,
+  store : &@oauth.ProviderCredentialStore,
   factories : Array[&@llm.ProviderFactory],
   settings~ : Map[String, Json],
   label~ : String = "cetas-acp",
