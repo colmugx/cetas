@@ -81,6 +81,7 @@ jobs:
           diff -u <(printf '%s\n' \
             "package/LICENSE" \
             "package/README.md" \
+            "package/dist/cetas-keychain.node" \
             "package/dist/cetas.js" \
             "package/package.json") <(echo "$listing") \
             || { echo "::error::unexpected files in the npm tarball"; exit 1; }

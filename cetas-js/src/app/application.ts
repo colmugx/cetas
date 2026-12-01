@@ -1712,6 +1712,26 @@ export class CetasApplication<AgentHandle = unknown> {
           aliases: [],
           visible: true,
         },
+        {
+          id: "credentials",
+          label: "Credential storage",
+          description: "Choose where provider credentials are stored",
+          category: "credentials",
+          ctype: "select",
+          params: [
+            {
+              name: "backend",
+              label: "Backend",
+              description: "Credential backend (omit to open the selector)",
+              ptype: "str",
+              required: false,
+              positional: true,
+              choices: ["file", "keychain"],
+            },
+          ],
+          aliases: [],
+          visible: true,
+        },
       ];
     }
     return this.options.bridge.listCommands(this.agent);
@@ -2054,6 +2074,32 @@ export class CetasApplication<AgentHandle = unknown> {
           : [login.provider],
       );
       return outcome;
+    }
+    if (id === "credentials") {
+      // A storage-backend choice needs no composed provider: the terminal must
+      // be able to move away from an unusable backend before the first login.
+      const bridge = this.options.bridge as {
+        invokeCredentials?: (
+          argsJson: string,
+          callbacks: AgentCallbacks,
+          beforeSave: () => Promise<string>,
+        ) => Promise<string>;
+      };
+      if (bridge.invokeCredentials === undefined) {
+        throw new CetasApplicationError("bridge_failure", "bridge does not support credential storage commands");
+      }
+      const callbacks = this.options.callbacks;
+      return await bridge.invokeCredentials(argsJson, callbacks, async () => {
+        // The switch is committed only while no turn or command is running;
+        // an already-started operation keeps the store it resolved.
+        const idle =
+          !this.operations.busy &&
+          !this.operations.compactPending &&
+          this.activeCommand === undefined &&
+          this.startPromise === undefined &&
+          this.state !== "shutting_down";
+        return idle ? "ready" : "busy";
+      });
     }
     if (this.agent === undefined) {
       // Preserve a machine-readable result shape for the renderer while

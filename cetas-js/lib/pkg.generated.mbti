@@ -80,15 +80,21 @@ pub fn cetas_js_runtime_connect_magpie(CetasJsRuntime, String, String) -> @js_as
 
 pub fn cetas_js_runtime_create_agent(CetasJsRuntime, JsCallback, JsUiRenderCallback, JsUiRequestCallback, JsCancelCheck) -> @js_async.Promise[CetasJsAgent]
 
+pub fn cetas_js_runtime_credential_commands(CetasJsRuntime) -> String
+
 pub fn cetas_js_runtime_describe_setup(CetasJsRuntime) -> @js_async.Promise[String]
 
 pub fn cetas_js_runtime_finish_magpie_credential(CetasJsRuntime, Bool) -> @js_async.Promise[Unit]
+
+pub fn cetas_js_runtime_invoke_credentials(CetasJsRuntime, String, JsUiRenderCallback, JsUiRequestCallback, JsUiRequestCallback) -> @js_async.Promise[String]
 
 pub fn cetas_js_runtime_login_provider(CetasJsRuntime, String, JsCallback, JsUiRequestCallback, JsCancelCheck, String) -> @js_async.Promise[String]
 
 pub fn cetas_js_runtime_refresh_model_catalogs(CetasJsRuntime, String) -> @js_async.Promise[String]
 
 pub fn cetas_js_runtime_refresh_model_lists_live(CetasJsRuntime, String, @js_async.AbortSignal) -> @js_async.Promise[String]
+
+pub fn cetas_js_runtime_set_keychain(CetasJsRuntime, JsCancelCheck, JsUiRequestCallback) -> Unit
 
 pub fn cetas_js_session_catalog(String) -> @js_async.Promise[String]
 
@@ -163,6 +169,7 @@ pub struct CetasJsAgent {
   mut profile_session_id : String
   mut model_restored_for : String?
   serve_close : @aqueue.Queue[Unit]
+  serve_done : @aqueue.Queue[Unit]
   peer_host : JsPeerHost?
   peer_delegate : @colmugx/cetas-core/lib.CetasPeerDelegate?
 }
@@ -186,8 +193,8 @@ pub(all) struct CetasJsRuntime {
   mut pi : @posoco-ext-pi-adaptor.PiAdaptor?
   mut live_router : @ext-llm.RouterModelPort?
   mut magpie_binding : MagpieBinding?
-  mut magpie_credential_pending : Bool
-  mut magpie_previous_credential : @ext-oauth.ProviderCredential?
+  mut magpie_credential_undo : (&@ext-oauth.ProviderCredentialStore, @ext-oauth.ProviderCredential?)?
+  mut keychain_callbacks : (JsCancelCheck, JsUiRequestCallback)?
 }
 pub fn CetasJsRuntime::CetasJsRuntime(CetasJsConfig) -> Self
 

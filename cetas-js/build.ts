@@ -17,6 +17,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { moonbit } from "bun-plugin-moonbit";
+import type { BunPlugin } from "bun";
 
 const TARGETS = {
   "darwin-arm64": "bun-darwin-arm64",
@@ -73,6 +74,63 @@ if (executable && selected.length !== 1) {
   process.exit(2);
 }
 
+/**
+ * Build the macOS Keychain addon from the shared C core. Non-macOS hosts get
+ * no addon: `keychain` then reports unavailable instead of falling back to
+ * file storage.
+ */
+const KEYCHAIN_ADDON = "native/cetas-keychain.node";
+const KEYCHAIN_SOURCE = "native/keychain_addon.c";
+const KEYCHAIN_CORE = "../extension/posoco-kit-keychain/src";
+
+function buildKeychainAddon(): boolean {
+  if (process.platform !== "darwin") return false;
+  const result = Bun.spawnSync(
+    [
+      "cc",
+      "-shared",
+      "-fPIC",
+      "-O2",
+      // One universal addon serves macOS arm64 and x64, in a compiled Bun
+      // binary and in the npm package alike.
+      "-arch",
+      "arm64",
+      "-arch",
+      "x86_64",
+      "-I",
+      KEYCHAIN_CORE,
+      KEYCHAIN_SOURCE,
+      "-o",
+      KEYCHAIN_ADDON,
+      "-framework",
+      "Security",
+      "-framework",
+      "CoreFoundation",
+    ],
+    { cwd: import.meta.dir, stdout: "pipe", stderr: "pipe" },
+  );
+  if (result.exitCode !== 0) {
+    console.error(result.stderr.toString().trim());
+    throw new Error("keychain addon build failed");
+  }
+  return true;
+}
+
+/**
+ * The Node/npm bundle resolves the addon next to `dist/cetas.js`; the Bun
+ * builds embed it. Swapping the asset module here keeps one runtime loader.
+ */
+const keychainAssetVariant = (file: string): BunPlugin => ({
+  name: "cetas-keychain-asset",
+  setup(build) {
+    build.onResolve({ filter: /^\.\/keychain-asset$/ }, () => ({
+      path: join(import.meta.dir, file),
+    }));
+  },
+});
+const nodeKeychainAsset = keychainAssetVariant("src/app/keychain-asset.node.ts");
+const unsupportedKeychainAsset = keychainAssetVariant("src/app/keychain-asset.none.ts");
+
 const MOONBIT_DTS = {
   out: "gen/mbt.d.ts",
   externPolicy: {
@@ -125,6 +183,7 @@ if (nodeBundle) {
     );
     process.exit(2);
   }
+  const addonBuilt = buildKeychainAddon();
   const result = await Bun.build({
     entrypoints: ["host.ts"],
     target: "node",
@@ -137,6 +196,7 @@ if (nodeBundle) {
         mode: "release",
         dts: MOONBIT_DTS,
       }),
+      process.platform === "darwin" ? nodeKeychainAsset : unsupportedKeychainAsset,
     ],
   });
   if (!result.success) {
@@ -149,6 +209,10 @@ if (nodeBundle) {
   const [out] = result.outputs;
   const code = await out.text();
   await Bun.write("dist/cetas.js", `#!/usr/bin/env node\n${code}`);
+  if (addonBuilt) {
+    await Bun.write("dist/cetas-keychain.node", Bun.file(KEYCHAIN_ADDON));
+    console.log("✓ keychain addon  dist/cetas-keychain.node");
+  }
   const stat = await Bun.file("dist/cetas.js").stat();
   console.log(
     `✓ node bundle  dist/cetas.js  ${(stat.size / 1024 / 1024).toFixed(1)} MB`,
@@ -192,6 +256,9 @@ for (const name of selected.filter((n) => osFor(n) === os)) {
     );
     process.exit(2);
   }
+  // Only macOS composes the Keychain backend; other targets resolve the
+  // unsupported asset module and ship no addon.
+  if (name.startsWith("darwin")) buildKeychainAddon();
   const outfile = `dist/cetas-bun-${name}`;
   const result = await Bun.build({
     entrypoints: ["host.ts"],
@@ -202,6 +269,9 @@ for (const name of selected.filter((n) => osFor(n) === os)) {
         mode: "release",
         dts: MOONBIT_DTS,
       }),
+      ...(osFor(name) === "unix" && process.platform === "darwin"
+        ? []
+        : [unsupportedKeychainAsset]),
     ],
     // A shipped CLI must not load the customer's bunfig preloads (or this
     // repository's development MoonBit plugin) before its own entry point.

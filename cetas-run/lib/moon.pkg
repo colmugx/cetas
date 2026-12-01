@@ -9,7 +9,6 @@ import {
   "colmugx/posoco-ext-workspace" @workspace,
   "posoco/ext-llm" @llm,
   "posoco/ext-oauth" @oauth,
-  "colmugx/posoco-ext-credentials" @credentials,
   "moonbitlang/core/env",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/async",
@@ -43,6 +42,11 @@ import {
   "moonbitlang/core/env",
   "moonbitlang/core/json",
   "posoco/devkit/testkit" @tk,
+} for "wbtest"
+
+#cfg(target = "native")
+import {
+  "colmugx/posoco-ext-credentials" @credentials,
 } for "wbtest"
 
 supported_targets = "+native +wasm"

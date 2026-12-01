@@ -1,30 +1,13 @@
 ///|
 /// Provider composition for cetas-js.
 ///
-/// Cetas owns only generic sources (the settings JSON and credential files)
+/// Cetas owns only generic sources (settings JSON and credential storage)
 /// and registration of public provider-extension seams. Provider extensions
 /// receive an opaque `ProviderConfigSource` and own defaults, endpoint/path
 /// handling, protocol, model capabilities, and OAuth credential rebuilding.
 ///
 /// All filesystem access goes through `posoco-ext-workspace` (`WorkspaceFs`);
-/// credential persistence is delegated to `posoco-ext-credentials`
-/// (`FileProviderCredentialStore`).
-
-///|
-/// The host's credential store: one tagged record per provider below the
-/// Cetas home directory (`~/.cetas/credentials`), persisted through the
-/// workspace fs boundary.
-///
-/// Credentials live under the user's HOME, never the project working tree, so
-/// they cannot be committed to a repository or shipped in an artifact. The
-/// root is injected by the host (`CetasJsConfig.home`, resolved to
-/// `os.homedir()` by both production entry points).
-fn credential_store(home : String) -> @credentials.FileProviderCredentialStore {
-  @credentials.FileProviderCredentialStore(
-    @workspace.JsWorkspaceFs(),
-    "\{home}/.cetas/credentials",
-  )
-}
+/// cetas-core selects the configured provider credential store.
 
 ///|
 /// OAuth interaction adapter. Notifications are structured observer custom
@@ -132,36 +115,6 @@ async fn load_provider_settings(
 /// (host-owned persistent storage) and passes it to the OAuth/refresh seams.
 
 ///|
-/// Read every registered provider's credential once into a snapshot map, so
-/// the catalog build loop performs no per-provider file IO. Missing files and
-/// unconfigured providers simply map to no entry.
-///
-/// The caller supplies the settings-aware factory list (static providers plus
-/// one custom-provider instance per custom settings id) so custom providers'
-/// credentials are read identically to static ones.
-async fn read_credential_snapshot(
-  store : @credentials.FileProviderCredentialStore,
-  factories : Array[&@llm.ProviderFactory],
-) -> Map[String, @oauth.ProviderCredential] raise @posoco.CompositionError {
-  let credentials : Map[String, @oauth.ProviderCredential] = Map([])
-  for factory in factories {
-    let provider_id = factory.provider_id()
-    let credential = store.read(provider_id) catch {
-      err =>
-        raise @posoco.CompositionError::ManifestSchemaError(
-          manifest_id="cetas-js.credentials",
-          detail=@cetas_core.oauth_error_text(err),
-        )
-    }
-    match credential {
-      Some(value) => credentials[provider_id] = value
-      None => ()
-    }
-  }
-  credentials
-}
-
-///|
 /// Ask registered provider extensions for ready catalogs.  `requested` is a
 /// provider-id subset for an explicit refresh; `force` means those providers
 /// are rebuilt even when a process-lifetime cached catalog exists.  Every
@@ -186,12 +139,12 @@ async fn collect_provider_catalogs(
   let settings = load_provider_settings(runtime)
   let factories = @cetas_core.all_provider_factories(ctx, settings)
   @cetas_core.validate_provider_settings(settings, factories)
-  let store = credential_store(runtime.config.home)
-  let credentials = read_credential_snapshot(store, factories)
-  let snapshot = @cetas_core.ProviderCredentialSnapshot::ProviderCredentialSnapshot(
+  let store = credential_store(runtime)
+  let snapshot = @cetas_core.read_credential_snapshot(
+    store,
+    factories,
     settings~,
-    credentials~,
-    credential_store=Some(store),
+    label="cetas-js",
   )
   let device_id = if runtime.config.home.length() > 0 {
     resolve_kimi_device_id(runtime.config.home)
@@ -351,7 +304,7 @@ fn active_model_warning(
 /// double-publish segments against CodexQuotaStatus.
 async fn build_provider_router(
   runtime : CetasJsRuntime,
-  store : @credentials.FileProviderCredentialStore,
+  store : &@oauth.ProviderCredentialStore,
   auth : JsAuthInteraction,
   observer : &@posoco.Observer,
   events~ : @posoco.Events? = None,
@@ -426,7 +379,7 @@ async fn build_provider_router(
     },
     allow_missing_decision_default=decision_restore is @cetas_core.Pending(_),
     events~,
-    provider_credential_store=Some(store as &@oauth.ProviderCredentialStore),
+    provider_credential_store=Some(store),
     auth_interaction=Some(auth as &@oauth.AuthInteraction),
     auth_prompt=Some(auth as &@oauth.AuthPromptInteraction),
     extra_quota_sources~,
@@ -464,7 +417,7 @@ async fn provider_setup_json(
   // provider and no provider credentials or catalogs are probed.
   // Settings are authoritative during recomposition; the cached binding
   // can belong to a retired Agent using a different manager.
-  let cred = credential_store(runtime.config.home)
+  let cred = credential_store(runtime)
   let settings = read_magpie_host_settings(
     @workspace.JsWorkspaceFs(),
     home=runtime.config.home,
@@ -560,7 +513,9 @@ async fn login_provider(
   let interaction = JsAuthInteraction(
     observer_callback, request_callback, cancel_check,
   )
-  let store = credential_store(runtime.config.home)
+  let store = credential_store(runtime) catch {
+    err => raise @posoco.CommandError::ExecutionFailed(err.to_string())
+  }
   let device_id = if runtime.config.home.length() > 0 {
     resolve_kimi_device_id(runtime.config.home)
   } else {
@@ -646,12 +601,12 @@ async fn prepare_live_refresh(
     settings,
   )
   @cetas_core.validate_provider_settings(settings, factories)
-  let store = credential_store(runtime.config.home)
-  let credentials = read_credential_snapshot(store, factories)
-  let snapshot = @cetas_core.ProviderCredentialSnapshot::ProviderCredentialSnapshot(
+  let store = credential_store(runtime)
+  let snapshot = @cetas_core.read_credential_snapshot(
+    store,
+    factories,
     settings~,
-    credentials~,
-    credential_store=Some(store),
+    label="cetas-js",
   )
   (factories, snapshot)
 }

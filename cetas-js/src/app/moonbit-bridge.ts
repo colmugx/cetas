@@ -3,13 +3,14 @@ import { join } from "node:path";
 import { scanAndLoadPiPackages, type PiPackagesSummary } from "./pi-packages.ts";
 import { decodeAgentRunTurnResult, AgentBusyError } from "./agent-busy.ts";
 import { answerResponseJson, type QuestionAnswerResponse } from "../controllers/question-answer.ts";
+import { peerEnvelope, peerReplyEnvelope } from "./peer/protocol.ts";
+import { readPeerInbound } from "./peer/settings.ts";
+import { keychainAvailable, keychainRequest } from "./keychain-native.ts";
 import {
   PeerRuntime,
   defaultPolicy,
-  jsCetasHome,
   jsPeerDelegateEnabled,
   jsPeerEnabled,
-  jsPeerInbound,
   newId,
   peerDir,
   type DelegateBudget,
@@ -38,6 +39,15 @@ const questionExports = moonbit as unknown as {
     questionId: string,
     responseJson: string,
   ): string;
+};
+
+/** Native Keychain bridge (see lib/credential_backend.mbt). */
+const keychainExports = moonbit as unknown as {
+  cetas_js_runtime_set_keychain(
+    runtime: moonbit.CetasJsRuntime,
+    available: () => boolean,
+    request: (requestJson: string) => Promise<string>,
+  ): void;
 };
 
 /** M7 peer surface (see lib/peer_host.mbt). */
@@ -85,9 +95,11 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
   private peerSession?: string;
   private peerStarting?: Promise<void>;
   private peerCwd = process.cwd();
+  private readonly peerHome: string;
   private peerPermission = "workspace_write";
 
   constructor(config: CetasHostConfig) {
+    this.peerHome = process.env.CETAS_HOME?.trim() || config.home;
     this.configValue = new moonbit.CetasJsConfig(
       config.cwd,
       config.maxToolRounds,
@@ -104,6 +116,13 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
       config.versionNote ?? "",
     );
     this.runtimeValue = new moonbit.CetasJsRuntime(this.configValue);
+    // Installed before any composition: the store factory asks this
+    // capability whenever the configured backend is `keychain`.
+    keychainExports.cetas_js_runtime_set_keychain(
+      this.runtimeValue,
+      keychainAvailable,
+      keychainRequest,
+    );
   }
 
   /**
@@ -242,6 +261,35 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
     );
   }
 
+  /**
+   * `/credentials`: the MoonBit command owns select/confirm and the setting
+   * write; this bridge supplies the idle admission check the terminal needs
+   * before a backend switch may be committed. Returns the command outcome
+   * JSON unchanged.
+   */
+  invokeCredentials(
+    argsJson: string,
+    callbacks: AgentCallbacks,
+    beforeSave: () => Promise<string>,
+  ): Promise<string> {
+    const credentialExports = moonbit as unknown as {
+      cetas_js_runtime_invoke_credentials(
+        runtime: moonbit.CetasJsRuntime,
+        argsJson: string,
+        renderCallback: (eventJson: string) => void,
+        requestCallback: (eventJson: string) => Promise<string>,
+        beforeSave: (unused: string) => Promise<string>,
+      ): Promise<string>;
+    };
+    return credentialExports.cetas_js_runtime_invoke_credentials(
+      this.runtimeValue,
+      argsJson,
+      callbacks.renderCallback,
+      callbacks.requestCallback,
+      () => beforeSave(),
+    );
+  }
+
   runTurn(
     agent: unknown,
     prompt: string,
@@ -336,19 +384,19 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
       if (previous) await previous.close();
       try {
         const runtime = await PeerRuntime.start({
-          dir: peerDir(jsCetasHome()),
+          dir: peerDir(this.peerHome),
           sessionId,
           cwd: this.peerCwd,
           model: "",
           permissionMode: this.peerPermission,
           surface: "cetas-js",
-          policy: { ...defaultPolicy(), inbound: jsPeerInbound(), delegate },
+          policy: { ...defaultPolicy(), inbound: readPeerInbound(this.peerHome), delegate },
           deliver: (message, envelope) => {
             const tag = `peer-${message.correlation_id || message.message_id}`;
             return peerExports.cetas_js_peer_deliver(agent, sessionId, tag, envelope);
           },
           delegate: delegate
-            ? (message, budget) => this.runPeerDelegate(agent, message.text, budget)
+            ? (message, budget) => this.runPeerDelegate(agent, peerEnvelope(message, message.from_name), budget)
             : undefined,
         });
         // A session switch that landed while this endpoint was binding owns
@@ -467,7 +515,7 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
         case "ask": {
           const peer = await runtime.inspect(request.session_id ?? "");
           const reply = await runtime.ask(peer, newId("corr"), request.text ?? "", request.timeout_ms ?? 120000);
-          return JSON.stringify({ ok: reply.ok, content: reply.text, details: { correlation_id: reply.correlation_id, code: reply.code } });
+          return JSON.stringify({ ok: reply.ok, content: peerReplyEnvelope(reply, peer.surface), details: { correlation_id: reply.correlation_id, code: reply.code } });
         }
         case "delegate": {
           const peer = await runtime.inspect(request.session_id ?? "");
@@ -479,7 +527,7 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
           );
           return JSON.stringify({
             ok: reply.ok,
-            content: reply.text,
+            content: peerReplyEnvelope(reply, peer.surface),
             details: { correlation_id: reply.correlation_id, code: reply.code },
           });
         }

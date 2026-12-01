@@ -19,7 +19,6 @@ pub async fn run_login(
 // Native-only login and terminal-auth code leaves these imports unused on wasm.
 #coverage.skip
 let _keep_native_only_imports : Unit = {
-  ignore(@credentials.encode_provider_credential)
   ignore(@bootstrap.login_candidates([], []))
   ignore(@env.rand)
   let _ : (@types.Fd) -> Unit = ignore

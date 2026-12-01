@@ -1180,8 +1180,13 @@ pub(all) struct CetasJsRuntime {
   /// surface without re-reading settings or credentials. `None` under the
   /// providers manager.
   mut magpie_binding : MagpieBinding?
-  mut magpie_credential_pending : Bool
-  mut magpie_previous_credential : @oauth.ProviderCredential?
+  // Retain the exact store with the undo record: a rollback must never
+  // write an old credential into a newly selected backend.
+  mut magpie_credential_undo : (
+    &@oauth.ProviderCredentialStore,
+    @oauth.ProviderCredential?,
+  )?
+  mut keychain_callbacks : (JsCancelCheck, JsUiRequestCallback)?
 }
 
 ///|
@@ -1197,8 +1202,8 @@ pub fn CetasJsRuntime::CetasJsRuntime(config : CetasJsConfig) -> CetasJsRuntime 
     pi: None,
     live_router: None,
     magpie_binding: None,
-    magpie_credential_pending: false,
-    magpie_previous_credential: None,
+    magpie_credential_undo: None,
+    keychain_callbacks: None,
   }
 }
 
@@ -1260,6 +1265,8 @@ pub struct CetasJsAgent {
   /// parked scope body (see `run_agent_group_session`) through it after
   /// `agent.shutdown()` has completed; scope exit ends the Agent lifetime.
   serve_close : @aqueue.Queue[Unit]
+  /// Closed once both background task groups have actually terminated.
+  serve_done : @aqueue.Queue[Unit]
   /// M7 peer surface. `None` unless the TS host installed peer callbacks
   /// before composition, so ACP/Web/Run/Memoh never compose it.
   peer_host : JsPeerHost?
@@ -1637,17 +1644,19 @@ pub fn cetas_js_runtime_create_agent(
       kind=Unbounded,
     )
     let close : @aqueue.Queue[Unit] = Queue(kind=Unbounded)
+    let done : @aqueue.Queue[Unit] = Queue(kind=Unbounded)
     // The owner coroutine holds ONE run_scoped open for the handle's serving
     // lifetime (see run_agent_group_session); its promise is intentionally
     // unobserved — failures reach the JS host through `ready` as the create
     // rejection.
     ignore(
       @js_async.Promise::from_async() <| () => {
+        defer done.close()
         run_agent_group_session(
           ready~,
           close~,
           compose=async fn(group, lifetime) {
-            let cred_store = credential_store(runtime.config.home)
+            let cred_store = credential_store(runtime)
             let auth_interaction = JsAuthInteraction(
               observer_callback, request_callback, cancel_check,
             )
@@ -2270,6 +2279,7 @@ pub fn cetas_js_runtime_create_agent(
               profile_session_id: "",
               model_restored_for: None,
               serve_close: close,
+              serve_done: done,
               peer_host,
               peer_delegate: Some(subagents.delegate),
             }
@@ -2472,23 +2482,21 @@ pub fn cetas_js_runtime_commit_magpie_credential(
   key : String,
 ) -> @js_async.Promise[Unit] {
   @js_async.Promise::from_async() <| () => {
-    if runtime.magpie_credential_pending {
+    if runtime.magpie_credential_undo is Some(_) {
       raise @posoco.CommandError::ExecutionFailed(
         "gateway credential transaction is already pending",
       )
     }
-    let store = credential_store(runtime.config.home)
+    let store = credential_store(runtime)
     let previous = store.read(MAGPIE_PROVIDER_ID) catch {
       _ =>
         raise @posoco.CommandError::ExecutionFailed(
           "previous gateway credential cannot be read",
         )
     }
-    runtime.magpie_previous_credential = previous
-    runtime.magpie_credential_pending = true
+    runtime.magpie_credential_undo = Some((store, previous))
     errdefer {
-      runtime.magpie_credential_pending = false
-      runtime.magpie_previous_credential = None
+      runtime.magpie_credential_undo = None
     }
     if key == "" {
       store.delete(MAGPIE_PROVIDER_ID) catch {
@@ -2522,10 +2530,9 @@ pub fn cetas_js_runtime_finish_magpie_credential(
   rollback : Bool,
 ) -> @js_async.Promise[Unit] {
   @js_async.Promise::from_async() <| () => {
-    if runtime.magpie_credential_pending {
+    if runtime.magpie_credential_undo is Some((store, previous)) {
       if rollback {
-        let store = credential_store(runtime.config.home)
-        match runtime.magpie_previous_credential {
+        match previous {
           Some(credential) =>
             store.write(MAGPIE_PROVIDER_ID, credential) catch {
               _ =>
@@ -2542,8 +2549,7 @@ pub fn cetas_js_runtime_finish_magpie_credential(
             }
         }
       }
-      runtime.magpie_previous_credential = None
-      runtime.magpie_credential_pending = false
+      runtime.magpie_credential_undo = None
     }
   }
 }
@@ -2908,6 +2914,9 @@ pub fn cetas_js_shutdown(handle : CetasJsAgent) -> @js_async.Promise[Unit] {
     // idempotent Agent shutdown and ends the lifetime group with its tasks.
     handle.agent.shutdown()
     handle.serve_close.put(())
+    // Queue closure is the broadcast completion signal: retirement must
+    // also drain background tasks before the host can switch credentials.
+    ignore(handle.serve_done.get() catch { _ => () })
   }
 }
 

@@ -58,7 +58,7 @@ priv struct MagpieHostSettings {
 async fn read_magpie_host_settings(
   fs : &@workspace.WorkspaceFs,
   home~ : String,
-  cred_store~ : @credentials.FileProviderCredentialStore,
+  cred_store~ : &@oauth.ProviderCredentialStore,
   warn~ : (String) -> Unit,
 ) -> MagpieHostSettings? raise @posoco.CompositionError {
   let text = match

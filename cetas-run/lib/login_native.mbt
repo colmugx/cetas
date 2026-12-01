@@ -181,6 +181,9 @@ async fn run_login_with_interactions(
   mint_device_id~ : () -> String raise @posoco.CommandError,
   driver~ : LoginDriver = core_login_driver(),
 ) -> Unit {
+  let store = @cetas_core.open_provider_credential_store(fs, home~) catch {
+    error => raise @posoco.CommandError::ExecutionFailed(error.to_string())
+  }
   let settings = @cetas_core.load_provider_settings(
     fs,
     home~,
@@ -236,10 +239,6 @@ async fn run_login_with_interactions(
         "Authentication returned an inconsistent provider or method",
       )
   }
-  let store = @credentials.FileProviderCredentialStore(
-    fs,
-    @cetas_core.credentials_path(home),
-  )
   store.write(selected_provider, login.credential) catch {
     _ =>
       raise @posoco.CommandError::ExecutionFailed(
