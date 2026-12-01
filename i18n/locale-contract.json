@@ -1,0 +1,136 @@
+[
+  {
+    "name": "flag over environment",
+    "args": [
+      "--lang",
+      "zh-CN"
+    ],
+    "env": {
+      "CETAS_LANG": "en-US"
+    },
+    "locale": "zh-CN"
+  },
+  {
+    "name": "automatic flag delegates",
+    "args": [
+      "--lang=auto"
+    ],
+    "env": {
+      "CETAS_LANG": "zh_CN"
+    },
+    "locale": "zh-CN"
+  },
+  {
+    "name": "environment over preference",
+    "args": [],
+    "env": {
+      "CETAS_LANG": "en-US"
+    },
+    "settings": "{\"ui\":{\"locale\":\"zh-CN\"}}",
+    "locale": "en-US"
+  },
+  {
+    "name": "preference over system",
+    "args": [],
+    "env": {
+      "LANG": "en-US"
+    },
+    "settings": "{\"ui\":{\"locale\":\"zh-CN\"}}",
+    "locale": "zh-CN"
+  },
+  {
+    "name": "skip unsupported system candidate",
+    "args": [],
+    "env": {
+      "LC_ALL": "C",
+      "LC_MESSAGES": "zh_CN.UTF-8",
+      "LANG": "en_US"
+    },
+    "locale": "zh-CN"
+  },
+  {
+    "name": "first supported system candidate",
+    "args": [],
+    "env": {
+      "LC_ALL": "en_US",
+      "LC_MESSAGES": "zh_CN"
+    },
+    "locale": "en-US"
+  },
+  {
+    "name": "default",
+    "args": [],
+    "env": {
+      "LC_ALL": "C"
+    },
+    "locale": "en-US"
+  },
+  {
+    "name": "empty equals flag",
+    "args": [
+      "--lang="
+    ],
+    "env": {
+      "LANG": "zh-CN"
+    },
+    "error": true
+  },
+  {
+    "name": "empty split flag",
+    "args": [
+      "--lang",
+      ""
+    ],
+    "env": {
+      "LANG": "zh-CN"
+    },
+    "error": true
+  },
+  {
+    "name": "missing flag argument",
+    "args": [
+      "--lang"
+    ],
+    "env": {},
+    "error": true
+  },
+  {
+    "name": "unsupported flag",
+    "args": [
+      "--lang=fr"
+    ],
+    "env": {},
+    "error": true
+  },
+  {
+    "name": "unsupported explicit environment",
+    "args": [],
+    "env": {
+      "CETAS_LANG": "fr"
+    },
+    "error": true
+  },
+  {
+    "name": "null locale",
+    "args": [],
+    "env": {},
+    "settings": "{\"ui\":{\"locale\":null}}",
+    "error": true
+  },
+  {
+    "name": "unsupported stored preference",
+    "args": [],
+    "env": {},
+    "settings": "{\"ui\":{\"locale\":\"fr\"}}",
+    "error": true
+  },
+  {
+    "name": "automatic stored preference",
+    "args": [],
+    "env": {
+      "LANG": "zh-CN"
+    },
+    "settings": "{\"ui\":{\"locale\":\"auto\"}}",
+    "locale": "zh-CN"
+  }
+]
