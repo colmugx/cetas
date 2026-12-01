@@ -957,6 +957,9 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.refreshTranscript()
 			}
 		}
+		if msg.name == "peer_held" || msg.name == "peer_hold_release" {
+			m.applyPeerHoldReply(msg.payload)
+		}
 		if msg.name == "experimental_status" {
 			var result struct {
 				Installed bool   `json:"installed"`
@@ -1682,6 +1685,8 @@ func (m *model) command(value string) tea.Cmd {
 		}
 		m.protocolNotice(i18n.T("notice.language_saved"))
 		return nil
+	case "/peer":
+		return m.peerCommand(parts)
 	case "/help":
 		return func() tea.Msg { return commandResult{name: "help", payload: json.RawMessage(`{"ok":true}`)} }
 	}

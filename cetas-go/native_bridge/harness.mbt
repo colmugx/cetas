@@ -448,6 +448,64 @@ async fn harness_dispatch(
         }
         Err(reason) => harness_error(reason)
       }
+    "peer_host_result" =>
+      match
+        (harness_required(args, "session_id"), harness_required(args, "request_id")) {
+        (Ok(id), Ok(request_id)) => {
+          let result = match args {
+            Json::Object(fields) =>
+              fields.get("result").unwrap_or(Json::null())
+            _ => Json::null()
+          }
+          if runtime.peer_host_result(id, request_id, result) {
+            harness_ok()
+          } else {
+            harness_error("unknown peer request: " + request_id)
+          }
+        }
+        _ => harness_error("peer_host_result requires session_id and request_id")
+      }
+    "peer_delegate_start" =>
+      match
+        (harness_required(args, "session_id"), harness_required(args, "request_id")) {
+        (Ok(id), Ok(request_id)) =>
+          match harness_required(args, "task") {
+            Ok(task) => {
+              if runtime.peer_delegate_start(
+                id, request_id, task, harness_int(args, "timeout_ms", 600000),
+              ) {
+                harness_ok()
+              } else {
+                harness_error("peer delegation is unavailable for this session")
+              }
+            }
+            Err(e) => harness_error(e)
+          }
+        _ =>
+          harness_error("peer_delegate_start requires session_id and request_id")
+      }
+    "peer_inject" =>
+      match
+        (harness_required(args, "session_id"), harness_required(args, "envelope")) {
+        (Ok(id), Ok(envelope)) =>
+          // Mid-turn delivery: the Agent folds the envelope in at its next
+          // step boundary, so a running tool is never interrupted. The command
+          // id is the correlation the host needs to tell a folded-in message
+          // from one the turn ended before applying.
+          match runtime.peer_inject(id, envelope) {
+            Some(command_id) =>
+              Json::object({
+                "accepted": Json::boolean(true),
+                "command_id": Json::string(command_id),
+              })
+            None =>
+              Json::object({
+                "accepted": Json::boolean(false),
+                "command_id": Json::null(),
+              })
+          }
+        _ => harness_error("peer_inject requires session_id and envelope")
+      }
     "pi_guest_install" =>
       match harness_required(args, "session_id") {
         Ok(id) => {

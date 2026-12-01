@@ -30,6 +30,7 @@ var nativeSlashCommands = []nativeSlashCommand{
 	{"/skills", "Browse installed skills", false},
 	{"/compact", "Compact session context", false},
 	{"/pi", "Manage Pi extensions", true},
+	{"/peer", "Review held peer mail", true},
 	{"/experimental", "Manage experimental native features", false},
 	{"/find", "Find transcript text across the full history", true},
 	{"/find-next", "Jump to next transcript match", false},

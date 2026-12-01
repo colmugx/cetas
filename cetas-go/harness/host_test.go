@@ -29,6 +29,20 @@ func TestPiCustomEntryRPCIsHostPrivate(t *testing.T) {
 	}
 }
 
+// Held peer mail is reviewed by the local user, so the review commands answer
+// an error instead of panicking when this process never composed a peer
+// endpoint.
+func TestPeerHoldCommandsFailClosedWithoutAPeerHost(t *testing.T) {
+	host := &Host{}
+	for _, command := range []string{"peer_held", "peer_hold_release"} {
+		if _, err := host.Request(context.Background(), command, map[string]any{
+			"action": "release", "message_id": "msg_1",
+		}); err == nil || !strings.Contains(err.Error(), "peer transport") {
+			t.Fatalf("%s answered %v without a peer host", command, err)
+		}
+	}
+}
+
 func TestNativeHarnessHost(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()

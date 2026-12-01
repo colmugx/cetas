@@ -129,6 +129,7 @@ type Host struct {
 	started        chan struct{}
 	pi             *piSupervisor
 	piAvailable    bool
+	peer           *peerHost
 	done           chan struct{}
 	exited         chan struct{}
 	exitCode       int
@@ -155,6 +156,7 @@ func newHost(infra transport) *Host {
 		exited:   make(chan struct{}),
 	}
 	h.pi = newPiSupervisor(h)
+	h.peer = newPeerHost(h)
 	return h
 }
 
@@ -312,6 +314,12 @@ func (h *Host) Request(ctx context.Context, command string, args any) (json.RawM
 			return response, err
 		}
 	}
+	// Parked peer mail is reviewed and released by the local user. This is a
+	// host command, not a `peer_*` tool: the model's tool bridge never reaches
+	// it, so no model can deliver mail that inbound policy withheld.
+	if command == "peer_held" || command == "peer_hold_release" {
+		return h.peer.holdCommand(command, args)
+	}
 	if command == "commands" {
 		response, err := h.requestNative(ctx, command, args)
 		if err != nil {
@@ -462,6 +470,7 @@ func (h *Host) pump() {
 			}
 			continue
 		}
+		h.peer.handle(header.Type, payload)
 		if header.Type == "pi.guest.ready" || header.Type == "pi.guest.execute" ||
 			header.Type == "pi.guest.retired" || isPiObserverFrame(header.Type) {
 			h.pi.handle(header, payload)
@@ -512,6 +521,7 @@ func (h *Host) Close(ctx context.Context) error {
 	case <-h.exited:
 		<-h.done
 		h.pi.close()
+		h.peer.close()
 		if h.exitCode != 1 {
 			return fmt.Errorf("MoonBit Harness exited with code %d", h.exitCode)
 		}
