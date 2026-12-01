@@ -109,7 +109,7 @@ pub struct MemohHost {
   priv refresh_jobs : Array[MemohRefreshJob]
   catalogs : Array[@llm.ProviderModelCatalog]
   model_metadata : @llm.ModelMetadata
-  credential_store : @credentials.FileProviderCredentialStore
+  credential_store : &@oauth.ProviderCredentialStore
   mcp_group : @async.TaskGroup
   priv sessions : Map[String, MemohSession]
 }
@@ -188,6 +188,19 @@ async fn close_failed_mcp_bridge(bridge : @mcp.MCPToolBridge) -> Unit noraise {
 }
 
 ///|
+/// One session's Memoh Tools bridge, bound to the host's long-lived task group.
+///
+/// A connection serves its calls from a per-connection actor loop that has to
+/// outlive the bridge, so `connect` refuses any bridge that was never given a
+/// lifetime group. This host has exactly one group that does — the ACP pump's —
+/// and it already owns the transport children a stdio server would need.
+fn memoh_tools_bridge(group : @async.TaskGroup) -> @mcp.MCPToolBridge {
+  let bridge = @mcp.MCPToolBridge()
+  bridge.attach(group, lifetime=group)
+  bridge
+}
+
+///|
 /// Connect one session's Memoh Tools bridge, retrying inside the bounded window
 /// above. Each attempt gets a fresh bridge: a half-registered connection must
 /// never be reused, and `close()` is what releases the failed one.
@@ -197,7 +210,7 @@ async fn MemohHost::connect_tools_with_retry(
 ) -> Result[@mcp.MCPToolBridge, String] noraise {
   let mut last = ""
   for attempt = 0; attempt < MEMOH_TOOLS_CONNECT_ATTEMPTS; attempt = attempt + 1 {
-    let candidate = @mcp.MCPToolBridge()
+    let candidate = memoh_tools_bridge(self.mcp_group)
     let result : Result[Unit, String] = candidate.connect(
       gateway,
       self.mcp_group,

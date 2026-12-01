@@ -9,7 +9,7 @@ pub(all) struct ProviderIssue {
 ///|
 pub(all) struct ProviderPlatform {
   catalogs : Array[@llm.ProviderModelCatalog]
-  credential_store : @credentials.FileProviderCredentialStore
+  credential_store : &@oauth.ProviderCredentialStore
   issues : Array[ProviderIssue]
   priv refresh_jobs : Array[MemohRefreshJob]
 }
@@ -138,6 +138,8 @@ pub async fn build_provider_platform(
   home : String,
 ) -> ProviderPlatform raise @posoco.CompositionError {
   let settings = load_provider_settings(fs, home)
+  let store = open_memoh_credential_store(fs, home)
+
   let ctx = @devkit.ExtContext::default()
   let builtins = memoh_builtin_provider_factories(ctx)
   let factories = provider_factories(ctx, settings, builtins)
@@ -153,10 +155,6 @@ pub async fn build_provider_platform(
     builtins.map(pair => (pair.0.provider_id(), pair.1)),
   )
   let refresh_jobs : Array[MemohRefreshJob] = []
-  let store = @credentials.FileProviderCredentialStore(
-    fs,
-    credentials_path(home),
-  )
   let catalogs : Array[@llm.ProviderModelCatalog] = []
   let issues : Array[ProviderIssue] = []
 
@@ -201,8 +199,7 @@ pub async fn build_provider_platform(
       manifest_id="cetas-memoh",
       detail="providers: no configured model provider; configure " +
         providers_path(home) +
-        " and provider credentials under " +
-        credentials_path(home),
+        " and sign in with the configured credential backend",
     )
   }
   { catalogs, credential_store: store, issues, refresh_jobs, }

@@ -73,3 +73,17 @@ pub fn providers_path(home : String) -> String {
 pub fn credentials_path(home : String) -> String {
   home + "/credentials"
 }
+
+///|
+async fn open_memoh_credential_store(
+  fs : &@workspace.WorkspaceFs,
+  home : String,
+) -> &@oauth.ProviderCredentialStore raise @posoco.CompositionError {
+  @cetas_core.open_credential_store_at(
+    fs,
+    settings=home + "/settings.json",
+    state_dir=home,
+    file_dir=credentials_path(home),
+    product="cetas-memoh",
+  )
+}

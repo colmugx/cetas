@@ -19,6 +19,7 @@ supported_targets = "native"
 import {
   "colmugx/posoco@0.27.0",
   "colmugx/cetas-bootstrap@0.1.0",
+  "colmugx/cetas-core@0.2.0",
   "colmugx/acp@0.3.0",
   "posoco/devkit@0.4.2",
   "colmugx/posoco-ext-acp@0.3.0",
@@ -40,5 +41,5 @@ import {
   "colmugx/posoco-ext-openrouter@0.1.0",
   "colmugx/posoco-ext-zai@0.1.0",
   "colmugx/posoco-ext-zai-coding-plan@0.1.0",
-  "colmugx/mcp@0.20.0",
+  "colmugx/mcp@0.21.0",
 }

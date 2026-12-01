@@ -4,13 +4,13 @@ package "colmugx/cetas-memoh/lib"
 import {
   "colmugx/acp/agent",
   "colmugx/acp/protocol/session",
-  "colmugx/posoco-ext-credentials",
   "colmugx/posoco-ext-skills",
   "colmugx/posoco-ext-workspace",
   "colmugx/posoco-kit-provider",
   "moonbitlang/core/async",
   "moonbitlang/core/json",
   "posoco/ext-llm",
+  "posoco/ext-oauth",
 }
 
 // Values
@@ -44,7 +44,7 @@ pub struct MemohHost {
   cwd : String
   catalogs : Array[@posoco-kit-provider.ProviderModelCatalog]
   model_metadata : @ext-llm.ModelMetadata
-  credential_store : @posoco-ext-credentials.FileProviderCredentialStore
+  credential_store : &@ext-oauth.ProviderCredentialStore
   mcp_group : @async.TaskGroup
   // private fields
 }
@@ -75,7 +75,7 @@ pub(all) struct ProviderIssue {
 
 pub(all) struct ProviderPlatform {
   catalogs : Array[@posoco-kit-provider.ProviderModelCatalog]
-  credential_store : @posoco-ext-credentials.FileProviderCredentialStore
+  credential_store : &@ext-oauth.ProviderCredentialStore
   issues : Array[ProviderIssue]
   // private fields
 }

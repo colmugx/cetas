@@ -1,13 +1,13 @@
 import {
   "colmugx/posoco",
   "colmugx/cetas-bootstrap/lib" @bootstrap,
+  "colmugx/cetas-core/lib" @cetas_core,
   "colmugx/acp",
   "posoco/devkit",
   "colmugx/posoco-ext-acp" @ext_acp,
   "colmugx/posoco-ext-memoh" @memoh,
   "colmugx/posoco-ext-mcp" @mcp,
   "posoco/ext-llm" @llm,
-  "colmugx/posoco-ext-credentials" @credentials,
   "posoco/ext-oauth" @oauth,
   "colmugx/posoco-ext-workspace" @workspace,
   "colmugx/posoco-ext-skills" @skills,
@@ -29,6 +29,11 @@ import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
 }
+
+import {
+  "colmugx/mcp/transport",
+  "colmugx/posoco-ext-credentials" @credentials,
+} for "wbtest"
 
 supported_targets = "+native"
 

@@ -119,6 +119,8 @@ async fn memoh_device_id(
 pub async fn run_memoh_login(home~ : String, provider~ : String = "") -> Unit {
   let fs = @workspace.NativeWorkspaceFs()
   let settings = load_provider_settings(fs, home)
+  let store = open_memoh_credential_store(fs, home)
+
   let ctx = @devkit.ExtContext::default()
   let candidates = memoh_login_candidates(settings)
   @bootstrap.with_terminal_auth(
@@ -161,10 +163,6 @@ pub async fn run_memoh_login(home~ : String, provider~ : String = "") -> Unit {
       )
       // Commit only after the shared flow has checked cancellation and
       // returned a complete, provider-owned credential.
-      let store = @credentials.FileProviderCredentialStore(
-        fs,
-        credentials_path(home),
-      )
       store.write(login.provider, login.credential) catch {
         _ =>
           raise @posoco.CommandError::ExecutionFailed(

@@ -107,9 +107,10 @@ fn gate_host(
     refresh_jobs: [],
     catalogs: [catalog],
     model_metadata: @llm.ModelMetadata(),
-    credential_store: @credentials.FileProviderCredentialStore(
-      fs, "/nonexistent-cetas-memoh-test/credentials",
-    ),
+    credential_store: (
+      @credentials.FileProviderCredentialStore(
+        fs, "/nonexistent-cetas-memoh-test/credentials",
+      ) : &@oauth.ProviderCredentialStore),
     mcp_group: group,
     sessions: Map::from_array([]),
   }

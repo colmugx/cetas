@@ -94,6 +94,8 @@ async fn setup_with_prompt(
   let fs_impl = @workspace.NativeWorkspaceFs()
   let fs : &@workspace.WorkspaceFs = fs_impl
   let settings = load_provider_settings(fs, home)
+  let store = open_memoh_credential_store(fs, home)
+
   let selected = select_bootstrap_provider(
     bootstrap_providers(),
     requested,
@@ -117,10 +119,6 @@ async fn setup_with_prompt(
   if slots.is_empty() {
     fail("provider produced an empty model catalog; credential was not saved")
   }
-  let store = @credentials.FileProviderCredentialStore(
-    fs,
-    credentials_path(home),
-  )
   store.write(selected.id, credential)
   // Exercise the normal production assembly after persistence. A successful
   // setup means the next plain cetas-memoh process can cross the same gate.
