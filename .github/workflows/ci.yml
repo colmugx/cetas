@@ -36,6 +36,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Verify local workspace dependency closure
+        run: |
+          python3 -m unittest scripts/test_check_workspace.py
+          python3 scripts/check_workspace.py
+
       - name: Install moon (Unix)
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
