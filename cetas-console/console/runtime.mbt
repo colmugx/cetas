@@ -92,6 +92,11 @@ priv struct SessionHandle {
   mcp : @mcp.MCPToolBridge?
   /// Per-session native Pi tool bridge; never shared across Agent handles.
   pi_guest : NativePiGuest?
+  /// M7 peer tool surface, composed only for the opt-in native terminal.
+  peer_host : PeerHost?
+  /// Bounded, locally authorized delegation runner for inbound delegate
+  /// requests. `None` when this process did not compose the subagent surface.
+  peer_delegate : NativePeerDelegate?
   /// Live background children of this session, fed by the subagent event
   /// stream. `None` when the delegation surface was never composed. A turn
   /// finishing does not finish its detached children, so `busy` alone cannot
@@ -666,25 +671,36 @@ async fn compose_session_agent(
   // Native only: the real delegation surface, with child events forwarded to
   // this session's sink. The default console never composes it.
   let mut children : NativeChildMeter? = None
+  let mut peer_delegate : NativePeerDelegate? = None
   match native_subagent_sink(hub, session_id, native_ui~) {
     Some(sink) => {
       let meter : NativeChildMeter = { live: Map::from_array([]), }
-      tail_exts.push(
-        compose_native_subagents(
-          fs,
-          home,
-          cwd,
-          group,
-          ui_port,
-          approval,
-          manager,
-          fn() { policy.mode() },
-          observers=[sink, fn(event) { meter.observe(event) }],
-        ),
+      let (subagents, delegate) = compose_native_subagents(
+        fs,
+        home,
+        cwd,
+        group,
+        ui_port,
+        approval,
+        manager,
+        fn() { policy.mode() },
+        observers=[sink, fn(event) { meter.observe(event) }],
       )
+      tail_exts.push(subagents)
+      peer_delegate = Some(delegate)
       children = Some(meter)
     }
     None => ()
+  }
+  // M7: the Go host owns transport and policy; this extension only exposes the
+  // model-facing tools. Web keeps `native_ui=false` and therefore never
+  // composes it even when the environment opted in.
+  let peer_host = if native_ui && peer_enabled() {
+    let host = PeerHost::new(session_id, hub)
+    tail_exts.push(host as &@posoco.Extension)
+    Some(host)
+  } else {
+    None
   }
   // MCP joins as a tail extension: its live tools arrive after the session's
   // routing capture, so the static catalog stays free of duplicates.
@@ -735,6 +751,8 @@ async fn compose_session_agent(
     questions,
     mcp: Some(mcp_bridge),
     pi_guest,
+    peer_host,
+    peer_delegate,
     children,
     close,
   }
@@ -1596,6 +1614,7 @@ async fn build_workspace(
   )
   let questions = native_question_tools(hub, first_session_id, native_ui~)
   let mut first_children : NativeChildMeter? = None
+  let mut first_peer_delegate : NativePeerDelegate? = None
   let feature_exts = build_compiled_recipe_features(
     ctx={ fs, cwd, home, },
     host_group=Some(group),
@@ -1679,22 +1698,29 @@ async fn build_workspace(
   match native_subagent_sink(hub, first_session_id, native_ui~) {
     Some(sink) => {
       let meter : NativeChildMeter = { live: Map::from_array([]), }
-      tail_exts.push(
-        compose_native_subagents(
-          fs,
-          home,
-          cwd,
-          group,
-          ui_port,
-          approval,
-          manager,
-          fn() { policy.mode() },
-          observers=[sink, fn(event) { meter.observe(event) }],
-        ),
+      let (subagents, delegate) = compose_native_subagents(
+        fs,
+        home,
+        cwd,
+        group,
+        ui_port,
+        approval,
+        manager,
+        fn() { policy.mode() },
+        observers=[sink, fn(event) { meter.observe(event) }],
       )
+      tail_exts.push(subagents)
+      first_peer_delegate = Some(delegate)
       first_children = Some(meter)
     }
     None => ()
+  }
+  let peer_host = if native_ui && peer_enabled() {
+    let host = PeerHost::new(first_session_id, hub)
+    tail_exts.push(host as &@posoco.Extension)
+    Some(host)
+  } else {
+    None
   }
   // MCP joins as a tail extension: its live tools arrive after the session's
   // routing capture, so the static catalog stays free of duplicates.
@@ -1737,6 +1763,8 @@ async fn build_workspace(
     questions,
     mcp: Some(mcp_bridge),
     pi_guest,
+    peer_host,
+    peer_delegate: first_peer_delegate,
     children: first_children,
     close,
   }
@@ -2176,6 +2204,67 @@ pub fn ConsoleRuntime::pi_guest_result(
       Some(handle) =>
         match handle.pi_guest {
           Some(guest) => return guest.resolve(request_id, result)
+          None => return false
+        }
+      None => ()
+    }
+  }
+  false
+}
+
+///|
+///|
+/// Settle one peer tool call. Unknown, duplicate, or cross-session request ids
+/// return `false` without touching the Agent.
+pub fn ConsoleRuntime::peer_host_result(
+  self : ConsoleRuntime,
+  session_id : String,
+  request_id : String,
+  result : Json,
+) -> Bool {
+  for _, workspace in self.workspaces {
+    match workspace.handles.get(session_id) {
+      Some(handle) =>
+        match handle.peer_host {
+          Some(host) => return host.resolve(request_id, result)
+          None => return false
+        }
+      None => ()
+    }
+  }
+  false
+}
+
+///|
+/// Start one bounded inbound delegation for the target session. The work runs
+/// on the host task group so the sole command consumer stays responsive; the
+/// result returns as `peer.host.delegate_result` with the same request id.
+pub fn ConsoleRuntime::peer_delegate_start(
+  self : ConsoleRuntime,
+  session_id : String,
+  request_id : String,
+  task : String,
+  timeout_ms : Int32,
+) -> Bool {
+  for _, workspace in self.workspaces {
+    match workspace.handles.get(session_id) {
+      Some(handle) =>
+        match handle.peer_delegate {
+          Some(delegate) => {
+            let hub = self.hub
+            self.group.spawn_bg(async fn() {
+              let (ok, text) = match delegate.run(task, timeout_ms) {
+                Ok(text) => (true, text)
+                Err(reason) => (false, reason)
+              }
+              hub.emit_out_of_band(session_id, "peer.host.delegate_result", extra=[
+                ("request_id", Json::string(request_id)),
+                ("ok", Json::boolean(ok)),
+                ("text", Json::string(text)),
+              ])
+            })
+            return true
+          }
           None => return false
         }
       None => ()

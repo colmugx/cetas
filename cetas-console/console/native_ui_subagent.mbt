@@ -552,31 +552,6 @@ impl @posoco.SessionPort for NativeChildSessionStore with fn truncate(
 }
 
 ///|
-/// Contribution wrapper: the child's transcript store plus the observers the
-/// subagent extension hands over (its `BridgeObserver`, which is what tags
-/// every child event with `child_session`/`kind`/`parent_call`).
-priv struct NativeChildIo {
-  store : NativeChildSessionStore
-  observers : Array[&@posoco.Observer]
-}
-
-///|
-impl @posoco.Extension for NativeChildIo with fn extension_id(
-  _self : NativeChildIo,
-) -> String {
-  "cetas_native_child_io"
-}
-
-///|
-impl @posoco.Extension for NativeChildIo with fn manifest(self : NativeChildIo) -> @posoco.ExtensionManifest {
-  @posoco.ExtensionManifest(
-    id="cetas_native_child_io",
-    sessions=[self.store as &@posoco.SessionPort],
-    observers=self.observers,
-  )
-}
-
-///|
 /// Adapter between the ask-question extension's endpoint contract and the
 /// subagent extension's parent channel: a child's `ask_question_child` parks
 /// until the spawning parent agent answers it with the `answer_question` tool.
@@ -632,24 +607,6 @@ impl @askquestion.QuestionEndpoint for NativeParentQuestionEndpoint with fn requ
   let _ = audience
   self.channel.ask(child_session=self.child_session, origin_call~, req~) catch {
     error => raise native_parent_question_error(error)
-  }
-}
-
-///|
-/// Yolo widens every child posture the kind left open; a ReadOnly kind is an
-/// explicit capability restriction and stays ReadOnly. Same policy the JS host
-/// applies, evaluated against the parent's *live* mode at each spawn.
-fn native_effective_child_mode(
-  parent : @permission.PermissionMode,
-  kind : @permission.PermissionMode,
-) -> @permission.PermissionMode {
-  match parent {
-    @permission.Yolo =>
-      match kind {
-        @permission.ReadOnly => @permission.ReadOnly
-        _ => @permission.Yolo
-      }
-    _ => kind
   }
 }
 
@@ -744,21 +701,28 @@ impl @subagent.ChildComposer for NativeChildComposer with fn compose(
     spec_effort=spec.effort,
   )
   let permission = @permission.PermissionPolicy(
-    native_effective_child_mode((self.parent_mode)(), spec.mode),
+    @cetas_core.effective_child_mode((self.parent_mode)(), spec.mode),
     approval=self.approval,
     workspace=Some(@devkit.WorkspaceAnchor::WorkspaceAnchor(self.cwd)),
   )
   let exts : Array[&@posoco.Extension] = [
     child_model,
     permission as &@posoco.Extension,
-    NativeChildIo::{ store: self.store, observers: spec.observers, }
-    as &@posoco.Extension,
+    @cetas_core.child_io_extension(
+      id="cetas_native_child_io",
+      store=self.store as &@posoco.SessionPort,
+      observers=spec.observers,
+    ),
   ]
   if spec.context_files {
-    // Context-file inheritance (AGENTS.md & friends) needs the host-owned
-    // context loader, which this module does not depend on: the child gets the
-    // plain Cetas prompt contributor instead of a project bundle.
-    exts.push(@cetas_core.Cetas::Cetas() as &@posoco.Extension)
+    exts.push(
+      @cetas_core.child_context_extension(self.fs, home=self.home, cwd=self.cwd) catch {
+        error =>
+          raise @subagent.ComposerError::Failed(
+            "child context composition failed: " + error.to_string(),
+          )
+      },
+    )
   }
   match spec.skills {
     Some(requested) => {
@@ -857,7 +821,7 @@ async fn compose_native_subagents(
   manager : ModelManagerFace,
   parent_mode : () -> @permission.PermissionMode,
   observers~ : Array[(@subagent_kit.SubagentEvent) -> Unit],
-) -> &@posoco.Extension {
+) -> (&@posoco.Extension, NativePeerDelegate) {
   // PStack kind presets travel the settings-carried `extra` slot ahead of any
   // host extras, so the loader's last-writer-wins merge lets a same-named
   // user kind (and any on-disk overlay) win. An embedded parse failure drops
@@ -907,5 +871,89 @@ async fn compose_native_subagents(
     auto_wakeup=false,
     question=Some(broker),
   )
-  tools as &@posoco.Extension
+  let delegate = NativePeerDelegate::{
+    composer: composer as &@subagent.ChildComposer,
+    slot: selection.model_id,
+    counter: 0,
+  }
+  (tools as &@posoco.Extension, delegate)
+}
+
+///|
+/// Bounded, locally authorized delegation for an inbound `peer_delegate`.
+///
+/// The target runs one read-only child through the same child composer the
+/// `subagent` tool uses, so the parent's permission posture, workspace anchor,
+/// approval source, and context loader all still apply. The task never enters
+/// the target's main transcript and never waits on a human: a delegate that
+/// outlives its budget is cancelled with an explicit failure.
+priv struct NativePeerDelegate {
+  composer : &@subagent.ChildComposer
+  slot : String
+  mut counter : Int32
+}
+
+///|
+/// Hard ceiling for one delegated summary handed back over the wire. The
+/// transport bound is 1 MiB; a summary well below it keeps a remote request
+/// from turning into an unbounded transcript copy.
+const PEER_DELEGATE_MAX_OUTPUT : Int32 = 16384
+
+///|
+fn peer_delegate_prompt() -> String {
+  "You are running one bounded task delegated by another Cetas session. " +
+  "Use read-only tools, do not modify the workspace, do not ask questions, " +
+  "and finish with a concise summary of findings and the files you read."
+}
+
+///|
+async fn NativePeerDelegate::run(
+  self : NativePeerDelegate,
+  task : String,
+  timeout_ms : Int32,
+) -> Result[String, String] noraise {
+  if task.trim().is_empty() {
+    return Err("delegated task must not be empty")
+  }
+  self.counter += 1
+  let session_id = "peer-delegate-" + self.counter.to_string()
+  let spec : @subagent.ChildSpec = {
+    task,
+    kind_name: "explore",
+    session_id,
+    resuming: false,
+    tools: Some(["read", "grep", "glob"]),
+    skills: None,
+    mode: @permission.PermissionMode::ReadOnly,
+    system_prompt: peer_delegate_prompt(),
+    slot: self.slot,
+    effort: None,
+    context_files: true,
+    observers: [],
+  }
+  let agent = self.composer.compose(spec) catch {
+    @subagent.ComposerError::Failed(reason) =>
+      return Err("delegate composition failed: " + reason)
+  }
+  let limited : Int32 = if timeout_ms <= 0 {
+    600000
+  } else if timeout_ms > 600000 {
+    600000
+  } else {
+    timeout_ms
+  }
+  let outcome : String? = @async.with_timeout_opt(limited, () => {
+    @cetas_core.run_prompt(agent, task, session_id)
+  }) catch {
+    error => return Err("delegate run failed: " + error.to_string())
+  }
+  match outcome {
+    Some(text) =>
+      if text.length() > PEER_DELEGATE_MAX_OUTPUT.to_int() {
+        Ok(text[:PEER_DELEGATE_MAX_OUTPUT.to_int()].to_owned() + "\n…(truncated)")
+      } else {
+        Ok(text)
+      }
+    None => Err("delegate exceeded its \{limited} ms budget")
+  }
 }

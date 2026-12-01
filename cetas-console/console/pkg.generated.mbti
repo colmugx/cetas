@@ -110,6 +110,9 @@ pub async fn ConsoleRuntime::logout(Self, String) -> String
 pub async fn ConsoleRuntime::mcp_login_outcome(Self, String, String, @json.Json) -> @port.CommandOutcome? noraise
 pub async fn ConsoleRuntime::model_slots_json(Self, String?) -> @json.Json noraise
 pub async fn ConsoleRuntime::new_session(Self) -> Result[String, String] noraise
+pub fn ConsoleRuntime::peer_delegate_start(Self, String, String, String, Int32) -> Bool
+pub fn ConsoleRuntime::peer_host_result(Self, String, String, @json.Json) -> Bool
+pub fn ConsoleRuntime::peer_inject(Self, String, String) -> String?
 pub async fn ConsoleRuntime::pi_guest_append_entries(Self, String, @json.Json) -> Result[Int32, String]
 pub async fn ConsoleRuntime::pi_guest_entries_json(Self, String) -> Result[@json.Json, String]
 pub async fn ConsoleRuntime::pi_guest_install(Self, String, @json.Json) -> Result[Unit, String]
@@ -195,6 +198,18 @@ pub struct NativeReplayCache {
 pub struct NativeReplayIndex {
   // private fields
 }
+
+pub struct PeerHost {
+  session_id : String
+  hub : EventHub
+  mut next_id : Int32
+  pending : Map[String, @aqueue.Queue[@json.Json]]
+  defs : Array[@kernel.ToolDef]
+}
+pub fn PeerHost::new(String, EventHub) -> Self
+pub fn PeerHost::resolve(Self, String, @json.Json) -> Bool
+pub impl @port.Extension for PeerHost
+pub impl @port.ToolProvider for PeerHost
 
 type SurfaceBinding
 

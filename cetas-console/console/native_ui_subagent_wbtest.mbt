@@ -470,7 +470,7 @@ async test "native composition provides the real delegation surface" {
       ui_port,
     )
     let received : Array[String] = []
-    let ext = compose_native_subagents(
+    let (ext, _delegate) = compose_native_subagents(
       fs,
       "/tmp/cetas-go-subagent-home",
       "/tmp/cetas-go-subagent-cwd",

@@ -53,6 +53,7 @@ import {
   "colmugx/posoco-ext-stats@0.1.0",
   "posoco/ext-herdr@0.1.0",
   "colmugx/posoco-ext-mcp@0.6.1",
+  "colmugx/posoco-ext-peer@0.1.0",
   "colmugx/posoco-ext-plan@0.5.1",
   "bobzhang/fuzzyscore@0.1.2",
 }

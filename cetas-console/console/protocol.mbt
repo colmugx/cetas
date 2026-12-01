@@ -369,6 +369,7 @@ fn ConsoleObserver::emit(
   extra~ : Array[(String, Json)] = [],
   broadcast~ : Bool = true,
 ) -> Unit {
+  println("CETAS-PROBE emit \{event_type} broadcast=\{broadcast}")
   self.hub.emit(self.session_id, self.turn_id, event_type, extra~, broadcast~)
 }
 
@@ -462,6 +463,17 @@ fn ConsoleObserver::emit_abort_result(
   outcome : String,
 ) -> Unit {
   self.emit("turn.abort_result", extra=[("outcome", Json::string(outcome))])
+}
+
+///|
+/// Wire tag for a queued-message delivery boundary: `step` means the message
+/// was folded in between model steps of a running turn, `turn` means it opened
+/// a turn of its own.
+fn message_delivery_tag(delivery : @posoco.MessageDeliveryKind) -> String {
+  match delivery {
+    Step => "step"
+    Turn => "turn"
+  }
 }
 
 ///|
@@ -678,6 +690,39 @@ impl @posoco.Observer for ConsoleObserver with fn on_event(
         extra.push(("phase", Json::string("approved")))
       }
       self.emit("tool.approved", extra~)
+    }
+    // Delivery facts for queued messages (a steered or followed-up user
+    // message). A host that admitted one of its own envelopes mid-turn needs
+    // the terminal fact to retry it instead of losing it, so both outcomes are
+    // projected as their own events.
+    //
+    // The fact has to reach the native host's own event stream — it is the
+    // only consumer, and an undelivered steer that never arrives there leaves
+    // the envelope parked in the host forever instead of being retried. It
+    // stays off the Web wire transcript, like the other native-only
+    // projections.
+    @posoco.TurnEvent::MessageApplied(command_id~, delivery~) => {
+      println("CETAS-PROBE message.applied cmd=\{command_id} native_ui=\{self.native_ui}")
+      self.emit(
+        "message.applied",
+        extra=[
+          ("command_id", Json::string(command_id)),
+          ("delivery", Json::string(message_delivery_tag(delivery))),
+        ],
+        broadcast=self.native_ui,
+      )
+    }
+    @posoco.TurnEvent::MessageUndelivered(command_id~, delivery~, reason~) => {
+      println("CETAS-PROBE message.undelivered cmd=\{command_id} reason=\{reason} native_ui=\{self.native_ui}")
+      self.emit(
+        "message.undelivered",
+        extra=[
+          ("command_id", Json::string(command_id)),
+          ("delivery", Json::string(message_delivery_tag(delivery))),
+          ("reason", Json::string(reason)),
+        ],
+        broadcast=self.native_ui,
+      )
     }
     @posoco.TurnEvent::CompactStarted(trigger~) =>
       self.emit("compact.started", extra=[("trigger", Json::string(trigger))])
