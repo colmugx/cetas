@@ -1206,7 +1206,7 @@ priv struct Platform {
   /// Startup tool-approval posture, resolved at assembly and stamped on
   /// every session; never persisted.
   permission_mode : @permission.PermissionMode
-  credential_store : @credentials.FileProviderCredentialStore
+  credential_store : &@oauth.ProviderCredentialStore
   refreshables : Array[&@llm.RefreshableProviderFactory]
   refresh_snapshot : @cetas_core.ProviderCredentialSnapshot
   /// The host's process task group (extension background work, MCP monitors);
@@ -1265,11 +1265,12 @@ async fn build_platform(
   let ext_ctx = @devkit.ExtContext::default()
   let factories = @cetas_core.all_provider_factories(ext_ctx, settings)
   @cetas_core.validate_provider_settings(settings, factories)
-  let store = @credentials.FileProviderCredentialStore(
-    fs,
-    @cetas_core.credentials_path(home),
+  let store = @cetas_core.open_provider_credential_store(fs, home~)
+  let snapshot = @cetas_core.read_credential_snapshot(
+    store,
+    factories,
+    settings~,
   )
-  let snapshot = read_credential_snapshot(store, factories, settings~)
   let model_cache = match @cetas_core.read_model_list_cache(fs, home~) {
     Ok(entries) => entries
     Err(message) => {
@@ -1384,35 +1385,6 @@ async fn build_platform(
 }
 
 ///|
-/// Read every provider's credential once; missing/unconfigured providers map to no entry.
-async fn read_credential_snapshot(
-  store : @credentials.FileProviderCredentialStore,
-  factories : Array[&@llm.ProviderFactory],
-  settings~ : Map[String, Json],
-) -> @cetas_core.ProviderCredentialSnapshot raise @posoco.CompositionError {
-  let credentials : Map[String, @oauth.ProviderCredential] = Map::from_array([])
-  for factory in factories {
-    let provider_id = factory.provider_id()
-    let credential = store.read(provider_id) catch {
-      err =>
-        raise @posoco.CompositionError::ManifestSchemaError(
-          manifest_id="cetas-acp.credentials",
-          detail=@cetas_core.oauth_error_text(err),
-        )
-    }
-    match credential {
-      Some(value) => credentials[provider_id] = value
-      None => ()
-    }
-  }
-  @cetas_core.ProviderCredentialSnapshot::ProviderCredentialSnapshot(
-    settings~,
-    credentials~,
-    credential_store=Some(store),
-  )
-}
-
-///|
 /// Assemble one session's machinery over the shared platform: the product
 /// pieces compose here in product order exactly as every cetas host composes
 /// them, and this adapter wires only the ACP protocol surface around them —
@@ -1450,9 +1422,7 @@ async fn build_session_agent(
     allow_missing_default=platform.default_slot_pending,
     default_decision_slot_id=platform.default_decision_slot_id,
     allow_missing_decision_default=platform.default_decision_slot_pending,
-    provider_credential_store=Some(
-      platform.credential_store as &@oauth.ProviderCredentialStore,
-    ),
+    provider_credential_store=Some(platform.credential_store),
   )
   match platform.persisted_effort {
     Some(effort) =>

@@ -6,7 +6,6 @@ import {
   "colmugx/mcp/transport",
   "posoco/devkit",
   "colmugx/posoco-ext-context" @context,
-  "colmugx/posoco-ext-credentials" @credentials,
   "colmugx/posoco-ext-fs-session" @fs_session,
   "posoco/ext-llm" @llm,
   "posoco/ext-oauth" @oauth,
