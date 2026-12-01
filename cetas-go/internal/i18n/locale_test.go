@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,5 +42,41 @@ func TestResolveAndSave(t *testing.T) {
 	language, _, err = Resolve(nil, func(string) string { return "" }, home)
 	if err != nil || language != "zh-CN" {
 		t.Fatalf("stored: %s %v", language, err)
+	}
+}
+
+func TestSharedLocaleContract(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "i18n", "locale-contract.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name     string
+		Args     []string
+		Env      map[string]string
+		Settings string
+		Locale   string
+		Error    bool
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			home := t.TempDir()
+			if tc.Settings != "" {
+				path := settingsFile(home)
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.Settings), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, _, err := Resolve(tc.Args, func(key string) string { return tc.Env[key] }, home)
+			if (err != nil) != tc.Error || (!tc.Error && got != tc.Locale) {
+				t.Fatalf("locale=%q, err=%v; want locale=%q, error=%v", got, err, tc.Locale, tc.Error)
+			}
+		})
 	}
 }

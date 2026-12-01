@@ -22,13 +22,17 @@ Both CLI hosts honor the following order:
 1. `cetas --lang zh-CN` / `cetas-js --lang zh-CN`
 2. `CETAS_LANG=zh-CN`
 3. `~/.cetas/settings.json`: `{"ui":{"locale":"zh-CN"}}`
-4. System locale (`LANG`, `LC_MESSAGES`, `LC_ALL`), where available
+4. First supported system locale in order `LC_ALL`, `LC_MESSAGES`, `LANG`, where available. The JS host also probes the platform locale when all three are unset.
 5. `en-US` fallback
 
 Supported translations: `en-US` and `zh-CN`. Language-family tags such as
 `zh_TW` and `en_GB` normalize to the current supported catalog for their
 language. Unsupported explicit choices are reported as configuration errors,
-not silently accepted. `auto` delegates to the next available source.
+not silently accepted. An explicitly empty `--lang` argument and a JSON `null` locale are invalid. `auto` delegates to the next available source.
+
+`locale-contract.json` is the shared executable behavior specification for
+locale resolution. Both host test suites consume these cases; add new shared
+resolution rules there rather than defining conflicting host-only expectations.
 
 Use `/language` to see the active language and `/language zh-CN` to save a
 preference in the **shared** settings file. Restart the terminal app after

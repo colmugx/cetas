@@ -38,3 +38,28 @@ test("unsupported system locale does not mask later supported variables", () => 
     expect(resolveLocale({ argv: [], home, env: {}, systemLocale: "zh-CN" })).toBe("zh-CN");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+interface LocaleContractCase {
+  name: string;
+  args: string[];
+  env: Record<string, string>;
+  settings?: string;
+  locale?: string;
+  error?: boolean;
+}
+
+const contract = JSON.parse(readFileSync(new URL("../../../i18n/locale-contract.json", import.meta.url), "utf8")) as LocaleContractCase[];
+for (const fixture of contract) {
+  test("shared locale contract: " + fixture.name, () => {
+    const home = mkdtempSync(join(tmpdir(), "cetas-i18n-contract-"));
+    try {
+      if (fixture.settings !== undefined) {
+        mkdirSync(join(home, ".cetas"));
+        writeFileSync(join(home, ".cetas", "settings.json"), fixture.settings);
+      }
+      const resolve = () => resolveLocale({ argv: fixture.args, env: fixture.env, home, systemLocale: "en-US" });
+      if (fixture.error) expect(resolve).toThrow();
+      else expect(resolve()).toBe(fixture.locale);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+}
