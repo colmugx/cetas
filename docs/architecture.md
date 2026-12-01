@@ -9,13 +9,16 @@ Cetas is a product built on Posoco's protocol-first agent framework. Product sem
 | Path | Responsibility |
 | --- | --- |
 | `cetas-core/` | Agent identity, prompts, platform/session assembly, lifecycle, routing and policy |
+| `cetas-console/` | Shared interactive runtime, session coordination and host-facing console contracts |
+| `cetas-bootstrap/` | Shared bootstrap and terminal authentication infrastructure |
+| `cetas-extras/` | Shared composition and session adapters |
 | `cetas-js/` | Bun host, application boundary, and pi-tui interactive terminal |
 | `cetas-acp/` | Agent Client Protocol host for editors |
 | `cetas-run/` | One-turn native/Wasm host for automation and MoonX |
 | `cetas-go/` | Alternative native terminal: Go/Bubble Tea v2 UI and Harness, MoonBit Cetas/Posoco bridge; Unix static cgo, Windows MSVC DLL |
 | `cetas-web/` | Browser host and web presentation |
 | `cetas-ext-forme/` | Cetas identity/help extension |
-| `composition/` | Human-edited capability roster and composition documentation |
+| `composition/` | Historical capability roster and composition documentation |
 | `*/**/recipe.mbt` | Checked-in public host composition roots |
 | `extension/` | Posoco extension submodule |
 | `cetas-memoh/` | Separately versioned Memoh runtime, with its own product semantics and state |
@@ -24,7 +27,7 @@ The JS npm terminal is the recommended user-facing entry point; the distributed 
 
 ## Capabilities
 
-[`composition/recipes.csv`](../composition/recipes.csv) is the capability inventory. It describes shared infrastructure, recipe-constructed core capabilities, and host-specific integrations. Each host now declares its public concrete packages statically.
+The checked-in `recipe.mbt` files and their package/module declarations are authoritative for executable public composition. [`composition/recipes.csv`](../composition/recipes.csv) is a historical inventory, not an input to public builds.
 
 Shared entries include:
 
@@ -32,9 +35,9 @@ Shared entries include:
 - Read/write/edit tools, glob/grep/ast-grep search, web fetch, Bash or PowerShell, skills, questions, handoff, and lazy tools.
 - Provider extensions for OpenAI, OpenAI-compatible endpoints, DeepSeek, Kimi, OpenRouter, Z.ai, Z.ai Coding Plan, and OpenCode Zen.
 
-Host integrations include MCP and planning in JS/ACP, ACP transport and editor adapters, and terminal-specific presentation or delegation extensions. Consult the roster for the exact host entries; do not maintain a second handwritten extension matrix.
+Host integrations include MCP and planning in JS/ACP, ACP transport and editor adapters, and terminal-specific presentation or delegation extensions. Consult the checked-in composition roots for exact host entries; do not maintain a second handwritten extension matrix.
 
-The generator binds packages and constructors. It does not define product policy, and `cetas-core` remains recipe-invariant. A missing selected capability is a build error rather than a silent fallback.
+Composition roots bind packages and constructors. They do not define product policy, and `cetas-core` remains recipe-invariant. A missing selected capability is a build error rather than a silent fallback.
 
 ## Shared identity and state
 
