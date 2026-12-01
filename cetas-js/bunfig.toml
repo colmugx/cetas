@@ -1,4 +1,4 @@
 preload = ["./moonbit-preload.ts"]
 
 [test]
-preload = ["./moonbit-preload.ts"]
+preload = ["./test-setup.ts", "./moonbit-preload.ts"]
