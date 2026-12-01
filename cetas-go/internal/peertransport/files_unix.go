@@ -6,23 +6,16 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
-func openPrivateFile(path string, create bool) (*os.File, error) {
-	if err := privateDirectory(filepath.Dir(path), create); err != nil {
-		return nil, err
-	}
-	flags := unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	if create {
-		flags |= unix.O_CREAT
-	}
+func openPrivateFile(path string, flags int) (*os.File, error) {
+	flags |= unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
 	fd, err := unix.Open(path, flags, 0600)
 	if err != nil {
-		return nil, fmt.Errorf("open lease file: %w", err)
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	f := os.NewFile(uintptr(fd), path)
 	var info unix.Stat_t
@@ -32,7 +25,7 @@ func openPrivateFile(path string, create bool) (*os.File, error) {
 	}
 	if info.Mode&unix.S_IFMT != unix.S_IFREG || info.Mode&0777 != 0600 || info.Uid != uint32(os.Geteuid()) || info.Nlink != 1 {
 		f.Close()
-		return nil, fmt.Errorf("lease must be a private owned regular file with one link")
+		return nil, fmt.Errorf("peer file must be a private owned regular file with one link: %s", path)
 	}
 	return f, nil
 }

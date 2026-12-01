@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,6 +28,12 @@ func NewRegistry(dir string) *Registry { return &Registry{Dir: dir} }
 
 // Ensure creates and verifies the private directory.
 func (r *Registry) Ensure() error { return peertransport.EnsurePrivateDir(r.Dir) }
+
+func validRegistrySession(sessionID string) bool {
+	// In particular, Windows must not interpret a session as a device name
+	// or its colon as the start of an alternate data stream.
+	return isSessionID(sessionID) && filepath.IsLocal(sessionID+".lock")
+}
 
 // descriptorPath is the canonical metadata file for one session.
 func (r *Registry) descriptorPath(sessionID string) string {
@@ -51,6 +58,9 @@ func (r *Registry) endpointFor(sessionID string) string {
 // Publish atomically replaces the descriptor for its session. The caller must
 // already hold the session's lease and listen on the published endpoint.
 func (r *Registry) Publish(d Descriptor) error {
+	if !validRegistrySession(d.SessionID) {
+		return fmt.Errorf("%w: session_id", ErrInvalidField)
+	}
 	if err := r.Ensure(); err != nil {
 		return err
 	}
@@ -65,16 +75,12 @@ func (r *Registry) Publish(d Descriptor) error {
 	}
 	line = append(line, '\n')
 	path := r.descriptorPath(d.SessionID)
-	tmp, err := os.CreateTemp(r.Dir, "."+d.SessionID+".json.*")
+	tmp, err := peertransport.CreatePrivateTemp(r.Dir, "."+d.SessionID+".json.")
 	if err != nil {
 		return fmt.Errorf("publish descriptor: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if err := peertransport.RestrictFile(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
 	if _, err := tmp.Write(line); err != nil {
 		tmp.Close()
 		return fmt.Errorf("publish descriptor: %w", err)
@@ -89,35 +95,58 @@ func (r *Registry) Publish(d Descriptor) error {
 	return os.Rename(tmpName, path)
 }
 
-// Remove deletes only this session's own files. A descriptor or endpoint that
-// belongs to another session (or a symlink) is never touched.
+// Remove deletes this session's descriptor. The listener owns endpoint cleanup,
+// and the lock file stays in place so future owners lock the same entry.
 func (r *Registry) Remove(sessionID string) error {
-	var first error
-	for _, path := range []string{r.descriptorPath(sessionID), r.endpointPath(sessionID)} {
-		if err := peertransport.RemoveOwned(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			if first == nil {
-				first = err
-			}
-		}
+	if !validRegistrySession(sessionID) {
+		return fmt.Errorf("%w: session_id", ErrInvalidField)
 	}
-	return first
+	err := peertransport.RemoveOwned(r.descriptorPath(sessionID))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
-// Active reports whether this session's endpoint answers an authenticated
-// same-user connection.
-//
-// Reachability is proven by the transport, not by a metadata heuristic: a
-// descriptor whose process died, whose socket was replaced, or whose owner is
-// another user is not a peer. The kernel lease still serializes ownership at
-// bind time (and releases on crash); it is deliberately not required here
-// because the JS host uses an exclusive-create lease rather than `flock` and
-// the two hosts must discover each other.
-func (r *Registry) Active(ctx context.Context, sessionID string) bool {
-	return probeEndpoint(ctx, r.endpointPath(sessionID))
+// dial requires both the active OS lease and a same-user connection to the
+// exact endpoint derived from the registry and session ID.
+func (r *Registry) dial(ctx context.Context, sessionID, endpoint string) (net.Conn, error) {
+	if !validRegistrySession(sessionID) || endpoint != r.endpointFor(sessionID) {
+		return nil, fmt.Errorf("%w: target endpoint is not the registry endpoint", ErrInvalidField)
+	}
+	checkLease := func() error {
+		active, err := peertransport.LeaseActive(r.leasePath(sessionID))
+		if err != nil {
+			return fmt.Errorf("%w: verify target lease: %v", ErrUnavailable, err)
+		}
+		if !active {
+			return fmt.Errorf("%w: target has no active lease", ErrUnavailable)
+		}
+		return nil
+	}
+	if err := checkLease(); err != nil {
+		return nil, err
+	}
+	conn, err := peertransport.Dial(ctx, r.endpointPath(sessionID))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	// The OS owner may have left while the dial was pending.
+	if err := checkLease(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 // List returns every reachable peer except the caller's own session.
 func (r *Registry) List(ctx context.Context, self string) ([]Descriptor, error) {
+	if err := peertransport.VerifyPrivateDir(r.Dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
 	entries, err := os.ReadDir(r.Dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -132,7 +161,7 @@ func (r *Registry) List(ctx context.Context, self string) ([]Descriptor, error) 
 			continue
 		}
 		sessionID := strings.TrimSuffix(name, ".json")
-		if sessionID == self || !isSessionID(sessionID) {
+		if sessionID == self || !validRegistrySession(sessionID) {
 			continue
 		}
 		d, err := r.read(ctx, sessionID)
@@ -149,22 +178,23 @@ func (r *Registry) List(ctx context.Context, self string) ([]Descriptor, error) 
 
 // Inspect returns one reachable peer.
 func (r *Registry) Inspect(ctx context.Context, sessionID, self string) (Descriptor, error) {
-	if sessionID == self || !isSessionID(sessionID) {
+	if sessionID == self || !validRegistrySession(sessionID) {
 		return Descriptor{}, ErrNotFound
 	}
 	return r.read(ctx, sessionID)
 }
 
 func (r *Registry) read(ctx context.Context, sessionID string) (Descriptor, error) {
-	path := r.descriptorPath(sessionID)
-	info, err := os.Lstat(path)
-	if err != nil {
-		return Descriptor{}, ErrNotFound
-	}
-	if err := peertransport.VerifyOwnedEntry(path, info, 64*1024); err != nil {
+	if err := peertransport.VerifyPrivateDir(r.Dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Descriptor{}, ErrNotFound
+		}
 		return Descriptor{}, err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := peertransport.ReadOwnedEntry(r.descriptorPath(sessionID), 64*1024)
+	if errors.Is(err, os.ErrNotExist) {
+		return Descriptor{}, ErrNotFound
+	}
 	if err != nil {
 		return Descriptor{}, err
 	}
@@ -175,12 +205,16 @@ func (r *Registry) read(ctx context.Context, sessionID string) (Descriptor, erro
 	if d.SessionID != sessionID {
 		return Descriptor{}, fmt.Errorf("%w: descriptor identity", ErrInvalidField)
 	}
-	if d.Endpoint != r.endpointFor(sessionID) {
-		return Descriptor{}, fmt.Errorf("%w: endpoint does not match the registry entry", ErrInvalidField)
-	}
-	if !r.Active(ctx, sessionID) {
+	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	conn, err := r.dial(probeCtx, sessionID, d.Endpoint)
+	if errors.Is(err, ErrUnavailable) {
 		return Descriptor{}, ErrNotFound
 	}
+	if err != nil {
+		return Descriptor{}, err
+	}
+	conn.Close()
 	return d, nil
 }
 
@@ -189,20 +223,6 @@ func rawTrailingNewline(raw []byte) []byte {
 		raw = raw[:len(raw)-1]
 	}
 	return raw
-}
-
-// probeEndpoint checks that a claimed endpoint accepts an authenticated
-// same-user connection. A stale socket, a foreign owner, or a missing pipe is
-// not reachable.
-func probeEndpoint(ctx context.Context, path string) bool {
-	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	conn, err := peertransport.Dial(probeCtx, path)
-	if err != nil {
-		return false
-	}
-	conn.Close()
-	return true
 }
 
 // descriptorJSON is used by tests to snapshot a descriptor without validation

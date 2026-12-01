@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,14 +23,17 @@ var ErrLeaseHeld = errors.New("peer owner lease is already held")
 
 // Lease is a kernel-enforced, process-lifetime owner claim.
 type Lease struct {
+	mu   sync.Mutex
 	file *os.File
-	once sync.Once
 }
 
 // AcquireLease takes an exclusive nonblocking flock. Keep the returned Lease
 // open for the complete period of ownership; closing it releases the claim.
 func AcquireLease(path string) (*Lease, error) {
-	f, err := openPrivateFile(path, true)
+	if err := EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	f, err := openPrivateFile(path, unix.O_RDWR|unix.O_CREAT)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +50,10 @@ func AcquireLease(path string) (*Lease, error) {
 // LeaseActive probes an existing lease without creating registry entries.
 // A held lock is only a liveness hint; the endpoint still needs authentication.
 func LeaseActive(path string) (bool, error) {
-	f, err := openPrivateFile(path, false)
+	if err := VerifyPrivateDir(filepath.Dir(path)); err != nil {
+		return false, err
+	}
+	f, err := openPrivateFile(path, unix.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -70,31 +78,68 @@ func (l *Lease) Close() error {
 	if l == nil {
 		return nil
 	}
-	var err error
-	l.once.Do(func() {
-		err = l.file.Close()
-	})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return nil
+	}
+	err := l.file.Close()
+	l.file = nil
 	return err
 }
 
-// Listen creates a private Unix socket at path. It refuses to replace any
-// existing filesystem entry, including a stale socket or symlink.
-func Listen(path string) (net.Listener, error) {
-	if err := privateDirectory(filepath.Dir(path), true); err != nil {
+// Listen binds the leased session's socket, reclaiming only a verified socket
+// that refuses connections. The lease serializes recovery across hosts.
+func (l *Lease) Listen(path string) (net.Listener, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil || path != strings.TrimSuffix(l.file.Name(), ".lock")+".sock" {
+		return nil, fmt.Errorf("socket does not belong to an open peer lease")
+	}
+	if err := VerifyPrivateDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	if _, err := os.Lstat(path); err == nil {
-		return nil, fmt.Errorf("peer socket path already exists: %s", path)
+	info, err := verifySocket(path)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		var dialer net.Dialer
+		conn, dialErr := dialer.DialContext(ctx, "unix", path)
+		if dialErr == nil {
+			conn.Close()
+		}
+		// Permission errors, timeouts, or a live but busy endpoint are not
+		// proof of staleness. Refuse to unlink in any ambiguous case.
+		if !errors.Is(dialErr, unix.ECONNREFUSED) {
+			return nil, fmt.Errorf("cannot prove peer socket is stale: %s", path)
+		}
+		current, err := verifySocket(path)
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(info, current) {
+			return nil, fmt.Errorf("peer socket changed during recovery: %s", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	ln, err := net.Listen("unix", path)
+	return Listen(path)
+}
+
+// Listen creates a private Unix socket without replacing an existing entry.
+func Listen(path string) (net.Listener, error) {
+	if err := EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, err
 	}
 	if err := os.Chmod(path, 0600); err != nil {
 		ln.Close()
-		os.Remove(path)
 		return nil, err
 	}
 	return &authenticatedListener{Listener: ln, uid: uint32(os.Geteuid())}, nil
@@ -106,32 +151,38 @@ type authenticatedListener struct {
 }
 
 func (l *authenticatedListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		uid, err := peerUID(c)
+		if err == nil && uid == l.uid {
+			return c, nil
+		}
+		c.Close()
+	}
+}
+
+func verifySocket(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	uid, err := peerUID(c)
-	if err != nil || uid != l.uid {
-		c.Close()
-		if err != nil {
-			return nil, fmt.Errorf("authenticate peer: %w", err)
-		}
-		return nil, fmt.Errorf("unauthorized peer uid %d", uid)
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || info.Mode() != os.ModeSocket|0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+		return nil, fmt.Errorf("peer endpoint must be an owned socket with mode 0600 and one link: %s", path)
 	}
-	return c, nil
+	return info, nil
 }
 
 // Dial connects to path and verifies that the listener belongs to this user.
 func Dial(ctx context.Context, path string) (net.Conn, error) {
-	if err := privateDirectory(filepath.Dir(path), false); err != nil {
+	if err := VerifyPrivateDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	var info unix.Stat_t
-	if err := unix.Lstat(path, &info); err != nil {
+	if _, err := verifySocket(path); err != nil {
 		return nil, err
-	}
-	if info.Mode&unix.S_IFMT != unix.S_IFSOCK || info.Mode&0777 != 0600 || info.Uid != uint32(os.Geteuid()) {
-		return nil, fmt.Errorf("peer endpoint must be an owned socket with mode 0600")
 	}
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "unix", path)

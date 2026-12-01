@@ -1,12 +1,5 @@
 //go:build windows
 
-// Windows transport for the Cetas peer protocol: a current-user-only named
-// pipe plus a LockFileEx owner lease.
-//
-// This backend is written against the documented Win32 contract but is not yet
-// exercised by Windows CI. Until that run exists it must not be reported as
-// validated; the capability is advertised by the Go host only when Start
-// returns a live listener.
 package peertransport
 
 import (
@@ -15,9 +8,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
-	"time"
 
+	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 )
 
@@ -26,54 +21,62 @@ var ErrLeaseHeld = errors.New("peer owner lease is already held")
 
 // Lease is a kernel-enforced, handle-lifetime process claim.
 type Lease struct {
+	mu   sync.Mutex
 	file *os.File
-	once sync.Once
 }
 
 // AcquireLease takes an exclusive nonblocking byte-range lock on the lease
-// file. The lock belongs to the open handle, so a crash releases it with the
-// process instead of relying on a PID probe.
+// file. The lock belongs to the open handle and is released on process death.
 func AcquireLease(path string) (*Lease, error) {
-	f, err := privateFile(path, true)
+	if err := EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	h, err := openPrivateEntry(path, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.OPEN_ALWAYS, false)
 	if err != nil {
 		return nil, err
 	}
-	if err := restrictToCurrentUser(windows.Handle(f.Fd())); err != nil {
-		f.Close()
-		return nil, err
-	}
-	err = lockFileExcret(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY)
+	var offset windows.Overlapped
+	err = windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &offset)
 	if err != nil {
-		f.Close()
+		windows.CloseHandle(h)
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 			return nil, ErrLeaseHeld
 		}
 		return nil, fmt.Errorf("lock owner lease: %w", err)
 	}
-	return &Lease{file: f}, nil
+	return &Lease{file: os.NewFile(uintptr(h), path)}, nil
 }
 
-// LeaseActive probes an existing lease without creating registry entries.
+// LeaseActive probes an existing validated lease without creating entries.
 func LeaseActive(path string) (bool, error) {
-	f, err := privateFile(path, false)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+	if err := VerifyPrivateDir(filepath.Dir(path)); err != nil {
+		return false, err
+	}
+	h, err := openPrivateEntry(path, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.OPEN_EXISTING, false)
+	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	err = lockFileExcret(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY)
-	closeErr := f.Close()
-	if closeErr != nil {
-		return false, closeErr
+	var offset windows.Overlapped
+	// A shared probe conflicts only with an exclusive owner, not another probe.
+	err = windows.LockFileEx(h, windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &offset)
+	if err == nil {
+		// Unlock synchronously before closing; the kernel may otherwise defer
+		// the release of a successful probe's lock after CloseHandle.
+		err = windows.UnlockFileEx(h, 0, 1, 0, &offset)
 	}
+	closeErr := windows.CloseHandle(h)
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-		return true, nil
+		return true, closeErr
 	}
 	if err != nil {
 		return false, fmt.Errorf("probe owner lease: %w", err)
 	}
-	return false, nil
+	return false, closeErr
 }
 
 // Close releases the lease.
@@ -81,174 +84,123 @@ func (l *Lease) Close() error {
 	if l == nil {
 		return nil
 	}
-	var err error
-	l.once.Do(func() { err = l.file.Close() })
-	return err
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return nil
+	}
+	var offset windows.Overlapped
+	err := windows.UnlockFileEx(windows.Handle(l.file.Fd()), 0, 1, 0, &offset)
+	closeErr := l.file.Close()
+	l.file = nil
+	return errors.Join(err, closeErr)
 }
 
-// Listen creates a current-user-only named pipe. The DACL grants the owner and
-// SYSTEM only; remote clients are rejected by the pipe type itself.
+// Listen binds the leased session's canonical endpoint.
+func (l *Lease) Listen(path string) (net.Listener, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil || path != PeerEndpoint(filepath.Dir(l.file.Name()), strings.TrimSuffix(filepath.Base(l.file.Name()), ".lock")) {
+		return nil, fmt.Errorf("pipe does not belong to an open peer lease")
+	}
+	return Listen(path)
+}
+
+// Listen creates a current-user-only named pipe. go-winio takes the first
+// instance exclusively, rejects remote clients, and uses overlapped I/O.
 func Listen(path string) (net.Listener, error) {
-	sd, err := windows.SecurityDescriptorFromString(pipeSDDL())
+	sid, err := currentSID()
 	if err != nil {
 		return nil, err
 	}
-	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
-	name, err := windows.UTF16PtrFromString(path)
+	ln, err := winio.ListenPipe(path, &winio.PipeConfig{
+		SecurityDescriptor: privateSDDL(sid),
+		InputBufferSize:    64 * 1024,
+		OutputBufferSize:   64 * 1024,
+	})
 	if err != nil {
 		return nil, err
 	}
-	handle, err := windows.CreateNamedPipe(
-		name,
-		windows.PIPE_ACCESS_DUPLEX,
-		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT|windows.PIPE_REJECT_REMOTE_CLIENTS,
-		windows.PIPE_UNLIMITED_INSTANCES,
-		64*1024, 64*1024, 0, sa,
-	)
+	return &authenticatedListener{Listener: ln, sid: sid}, nil
+}
+
+type authenticatedListener struct {
+	net.Listener
+	sid *windows.SID
+}
+
+func (l *authenticatedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if err := verifyPipePeer(c, l.sid, false); err == nil {
+			return c, nil
+		}
+		c.Close()
+	}
+}
+
+// Dial connects to a local pipe and proves the endpoint and server identity
+// from the connected handle before any application frame is sent.
+func Dial(ctx context.Context, path string) (net.Conn, error) {
+	if !strings.HasPrefix(path, `\\.\pipe\cetas-peer-`) {
+		return nil, fmt.Errorf("not a local Cetas pipe: %s", path)
+	}
+	sid, err := currentSID()
 	if err != nil {
-		return nil, fmt.Errorf("create peer pipe: %w", err)
-	}
-	return &pipeListener{path: path, handle: handle}, nil
-}
-
-type pipeListener struct {
-	path   string
-	handle windows.Handle
-	once   sync.Once
-}
-
-func (l *pipeListener) Accept() (net.Conn, error) {
-	err := windows.ConnectNamedPipe(l.handle, nil)
-	switch {
-	case err == nil:
-	case errors.Is(err, windows.ERROR_PIPE_CONNECTED):
-	default:
-		return nil, fmt.Errorf("accept peer pipe: %w", err)
-	}
-	conn := &pipeConn{handle: l.handle}
-	// The connected instance is handed to the connection; the listener keeps
-	// accepting on a fresh instance of the same name.
-	l.handle = 0
-	if err := l.reopen(); err != nil {
-		conn.Close()
 		return nil, err
 	}
-	return conn, nil
+	c, err := winio.DialPipeContext(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err = verifyPipePeer(c, sid, true); err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		c.Close()
+		return nil, fmt.Errorf("authenticate server: %w", err)
+	}
+	return c, nil
 }
 
-func (l *pipeListener) reopen() error {
-	sd, err := windows.SecurityDescriptorFromString(pipeSDDL())
+func verifyPipePeer(c net.Conn, sid *windows.SID, server bool) error {
+	fd, ok := c.(interface{ Fd() uintptr })
+	if !ok {
+		return fmt.Errorf("connection has no pipe handle")
+	}
+	h := windows.Handle(fd.Fd())
+	var pid uint32
+	var err error
+	if server {
+		if err := verifyPrivateSecurity(h, sid); err != nil {
+			return err
+		}
+		err = windows.GetNamedPipeServerProcessId(h, &pid)
+	} else {
+		err = windows.GetNamedPipeClientProcessId(h, &pid)
+	}
 	if err != nil {
 		return err
 	}
-	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
-	name, err := windows.UTF16PtrFromString(l.path)
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return err
 	}
-	handle, err := windows.CreateNamedPipe(name, windows.PIPE_ACCESS_DUPLEX,
-		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT|windows.PIPE_REJECT_REMOTE_CLIENTS,
-		windows.PIPE_UNLIMITED_INSTANCES, 64*1024, 64*1024, 0, sa)
-	if err != nil {
-		return fmt.Errorf("reopen peer pipe: %w", err)
+	defer windows.CloseHandle(process)
+	var token windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
+		return err
 	}
-	l.handle = handle
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	if !user.User.Sid.Equals(sid) {
+		return fmt.Errorf("peer process SID does not match the current user")
+	}
 	return nil
 }
-
-func (l *pipeListener) Close() error {
-	var err error
-	l.once.Do(func() {
-		if l.handle != 0 {
-			err = windows.CloseHandle(l.handle)
-			l.handle = 0
-		}
-	})
-	return err
-}
-
-func (l *pipeListener) Addr() net.Addr { return pipeAddr(l.path) }
-
-// Dial connects to a same-user named pipe. The client opens the pipe the
-// server created; the server-side DACL is what enforces same-user access.
-func Dial(ctx context.Context, path string) (net.Conn, error) {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	deadline, hasDeadline := ctx.Deadline()
-	for {
-		handle, err := windows.CreateFile(name,
-			windows.GENERIC_READ|windows.GENERIC_WRITE,
-			0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-		if err == nil {
-			return &pipeConn{handle: handle}, nil
-		}
-		if !errors.Is(err, windows.ERROR_PIPE_BUSY) {
-			return nil, fmt.Errorf("open peer pipe: %w", err)
-		}
-		wait := 50 * time.Millisecond
-		if hasDeadline {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				return nil, context.DeadlineExceeded
-			}
-			if remaining < wait {
-				wait = remaining
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(wait):
-		}
-	}
-}
-
-type pipeAddr string
-
-func (a pipeAddr) Network() string { return "pipe" }
-func (a pipeAddr) String() string  { return string(a) }
-
-// pipeConn adapts a Win32 pipe handle to net.Conn. Deadlines are not
-// implemented by the handle API; callers bound work with context timeouts.
-type pipeConn struct {
-	handle windows.Handle
-	once   sync.Once
-}
-
-func (c *pipeConn) Read(b []byte) (int, error) {
-	var n uint32
-	err := windows.ReadFile(c.handle, b, &n, nil)
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 {
-		return 0, os.ErrClosed
-	}
-	return int(n), nil
-}
-
-func (c *pipeConn) Write(b []byte) (int, error) {
-	var n uint32
-	err := windows.WriteFile(c.handle, b, &n, nil)
-	if err != nil {
-		return 0, err
-	}
-	return int(n), nil
-}
-
-func (c *pipeConn) Close() error {
-	var err error
-	c.once.Do(func() {
-		err = windows.CloseHandle(c.handle)
-		c.handle = 0
-	})
-	return err
-}
-
-func (c *pipeConn) LocalAddr() net.Addr              { return pipeAddr("pipe:local") }
-func (c *pipeConn) RemoteAddr() net.Addr             { return pipeAddr("pipe:peer") }
-func (c *pipeConn) SetDeadline(time.Time) error      { return nil }
-func (c *pipeConn) SetReadDeadline(time.Time) error  { return nil }
-func (c *pipeConn) SetWriteDeadline(time.Time) error { return nil }

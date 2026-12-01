@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
 )
 
 func TestPiCustomEntryRPCIsHostPrivate(t *testing.T) {
@@ -25,6 +24,15 @@ func TestPiCustomEntryRPCIsHostPrivate(t *testing.T) {
 			"session_id": "arbitrary",
 		}); err == nil || !strings.Contains(err.Error(), "host-private") {
 			t.Fatalf("%s exposed private Pi journal RPC to public Host.Request: %v", command, err)
+		}
+	}
+}
+
+func TestPeerTransportRPCStaysPrivate(t *testing.T) {
+	host := &Host{}
+	for _, command := range []string{"peer_inject", "peer_host_result", "peer_delegate_start"} {
+		if _, err := host.Request(context.Background(), command, nil); err == nil || !strings.Contains(err.Error(), "host-private") {
+			t.Fatalf("%s exposed internal peer transport RPC: %v", command, err)
 		}
 	}
 }

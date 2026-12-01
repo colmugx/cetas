@@ -143,7 +143,7 @@ func TestSubscriptionNeverDialsTheReplyEndpoint(t *testing.T) {
 	dir := filepath.Join(shortDir(t), "p")
 	target, _ := idleSubTarget(t, dir, "cetas-1-0", nil)
 	sender := startSender(t, dir, "cetas-2-0")
-	dead := "uds:" + filepath.Join(dir, "nobody-listening.sock")
+	dead := target.registry.endpointFor("nobody-listening")
 	msg := sender.outbound(target.Descriptor(), KindSend, "msg_idle_dead", "corr_idle_dead", "x", ptrInt32(3000))
 	msg.NotifyWhenIdle = true
 	msg.ReplyEndpoint = dead

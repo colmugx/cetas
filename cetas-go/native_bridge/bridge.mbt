@@ -215,6 +215,9 @@ pub fn run_infra() -> Int32 {
           // and run hosts. Env-gated, so nothing registers outside a pane.
           herdr_presence=true,
           session_backend=session_backend.val,
+          // The terminal may change where credentials live; server-style
+          // console consumers keep read-only access to the shared choice.
+          credential_commands=true,
         )
         let boot : Ref[Result[@console.ConsoleRuntime, String]] = Ref(
           Err("connecting"),

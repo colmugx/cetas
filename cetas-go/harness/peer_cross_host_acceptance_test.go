@@ -150,14 +150,12 @@ func (m *crossHostModel) respond(raw string) string {
 			return crossHostTextSSE("peer reply already delivered")
 		case "send":
 			return crossHostTextSSE(crossHostReceiver(fromSurface) + "-ack: " + crossHostAttr(text, "from_session"))
+		case "delegate":
+			if strings.Contains(text, "m7-delegate-child-task") {
+				return crossHostTextSSE("delegated-child-summary: read-only inspection complete")
+			}
 		}
 		return crossHostTextSSE("peer message noted")
-	}
-
-	// A delegated child is composed read-only by the target host, so its task
-	// marker arrives as the intent message with no peer envelope.
-	if strings.Contains(text, "m7-delegate-child-task") {
-		return crossHostTextSSE("delegated-child-summary: read-only inspection complete")
 	}
 
 	// Host-initiated turns. The same prompt stays the intent message after its
@@ -309,7 +307,7 @@ var (
 	crossHostAttrPattern = regexp.MustCompile(`from_surface="([^"]*)"`)
 	crossHostCorrPattern = regexp.MustCompile(`correlation_id="([^"]*)"`)
 	crossHostFromPattern = regexp.MustCompile(`from_session="([^"]*)"`)
-	crossHostKindPattern = regexp.MustCompile(`kind="(ask|send|delegate)"`)
+	crossHostKindPattern = regexp.MustCompile(`peer_kind="(ask|send|delegate)"`)
 	crossHostTargPattern = regexp.MustCompile(`target=([^\s"]+)`)
 )
 
@@ -809,7 +807,7 @@ func crossHostRequireEnvelope(t *testing.T, request crossHostRequest, fromSurfac
 		`trust="false"`,
 		`from_session="` + fromSession + `"`,
 		`from_surface="` + fromSurface + `"`,
-		`kind="` + kind + `"`,
+		`peer_kind="` + kind + `"`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("peer envelope missing %q: %s", want, text)
@@ -836,6 +834,9 @@ func crossHostRequireReadOnlyChildren(t *testing.T, env *crossHostEnv, minimum i
 	for _, request := range env.model.requests {
 		if !strings.Contains(request.intent, "m7-delegate-child-task") {
 			continue
+		}
+		if crossHostKind(request.intent) != "delegate" || !strings.Contains(request.intent, `trust="false"`) {
+			t.Fatalf("delegated child did not receive a low-trust peer envelope: %s", request.intent)
 		}
 		children++
 		seen := map[string]bool{}

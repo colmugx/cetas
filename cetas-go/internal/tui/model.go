@@ -1619,6 +1619,14 @@ func (m *model) command(value string) tea.Cmd {
 		if len(parts) > 1 {
 			return request(m.host, "logout", map[string]any{"provider": parts[1]})
 		}
+	case "/credentials":
+		// Storage backends are `file` or `keychain`; anything else is rejected
+		// by the shared command, so no local validation table is duplicated.
+		args := map[string]any{}
+		if len(parts) > 1 {
+			args["backend"] = parts[1]
+		}
+		return request(m.host, "credentials", args)
 	case "/session", "/sessions":
 		// One bounded page of session_catalog metadata; the whole-list `sessions`
 		// reply stays supported for hosts that still answer it.

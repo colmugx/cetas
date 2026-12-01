@@ -193,12 +193,12 @@ func (p *peerHost) bind(sessionID, cwd, model, permission string) {
 	p.home = home
 	p.mu.Unlock()
 	policy := peer.DefaultPolicy()
-	switch strings.ToLower(os.Getenv("CETAS_PEER_INBOUND")) {
-	case "hold":
-		policy.Inbound = peer.InboundHold
-	case "refuse":
-		policy.Inbound = peer.InboundRefuse
+	inbound, err := readPeerInbound(home, os.Getenv("CETAS_PEER_INBOUND"))
+	if err != nil {
+		p.host.report(fmt.Errorf("peer inbound policy: %w", err))
+		return
 	}
+	policy.Inbound = inbound
 	policy.Delegate = os.Getenv("CETAS_PEER_DELEGATE") == "1"
 	cfg := peer.Config{
 		Dir:            filepath.Join(home, ".cetas", "peers"),
@@ -326,7 +326,7 @@ func (p *peerHost) deliver(ctx context.Context, msg peer.Message, envelope strin
 func (p *peerHost) inject(ctx context.Context, sessionID string, msg peer.Message, envelope string) bool {
 	injectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	payload, err := p.host.Request(injectCtx, "peer_inject", map[string]any{
+	payload, err := p.host.requestNative(injectCtx, "peer_inject", map[string]any{
 		"session_id": sessionID,
 		"envelope":   envelope,
 	})
@@ -578,7 +578,7 @@ func (p *peerHost) handleToolRequest(payload []byte) {
 			p.answerTool(frame.SessionID, frame.RequestID, false, err.Error(), nil)
 			return
 		}
-		p.answerTool(frame.SessionID, frame.RequestID, reply.OK, reply.Text, map[string]any{
+		p.answerTool(frame.SessionID, frame.RequestID, reply.OK, reply.Envelope(d.Surface), map[string]any{
 			"correlation_id": reply.CorrelationID, "code": reply.Code,
 		})
 	case "reply":
@@ -694,7 +694,7 @@ func (p *peerHost) answerTool(sessionID, requestID string, ok bool, content stri
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := p.host.Request(ctx, "peer_host_result", map[string]any{
+	_, err := p.host.requestNative(ctx, "peer_host_result", map[string]any{
 		"session_id": sessionID,
 		"request_id": requestID,
 		"result":     result,
@@ -722,10 +722,10 @@ func (p *peerHost) delegate(ctx context.Context, msg peer.Message, budget peer.D
 	}()
 	startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := p.host.Request(startCtx, "peer_delegate_start", map[string]any{
+	_, err := p.host.requestNative(startCtx, "peer_delegate_start", map[string]any{
 		"session_id": sessionID,
 		"request_id": requestID,
-		"task":       msg.Text,
+		"task":       peer.Envelope(msg, msg.FromName),
 		"timeout_ms": int32(budget.Timeout / time.Millisecond),
 	})
 	if err != nil {

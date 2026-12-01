@@ -162,6 +162,9 @@ async fn bootstrap_dispatch(
         "session_id": Json::string(""),
       })
     "providers" => setup.providers_json()
+    // Credential storage is a settings choice, not provider state: the
+    // terminal may switch it before any provider is configured.
+    "credentials" => setup.invoke_credentials(args)
     "login" =>
       match harness_required(args, "provider") {
         Ok(provider) =>

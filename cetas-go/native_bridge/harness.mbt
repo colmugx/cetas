@@ -85,6 +85,10 @@ async fn harness_dispatch(
       })
     "runtime_state" => runtime.runtime_json()
     "commands" => runtime.commands_json()
+    "credentials" => {
+      let session_id = runtime.active_session_id()
+      runtime.invoke_registered_command(session_id, "credentials", args)
+    }
     "invoke_command" =>
       match
         (harness_required(args, "session_id"), harness_required(args, "id")) {

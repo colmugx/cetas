@@ -16,46 +16,43 @@ func EnsurePrivateDir(path string) error {
 	return privateDirectory(path, true)
 }
 
-// RestrictFile forces an owned file to owner-only access.
-func RestrictFile(f *os.File) error {
-	return f.Chmod(0600)
+// VerifyPrivateDir checks the directory without creating it.
+func VerifyPrivateDir(path string) error { return privateDirectory(path, false) }
+
+// CreatePrivateTemp creates an owner-only file for atomic metadata publication.
+func CreatePrivateTemp(dir, prefix string) (*os.File, error) {
+	f, err := os.CreateTemp(dir, prefix+"*")
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0600); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return nil, err
+	}
+	return f, nil
 }
 
-// VerifyOwnedEntry refuses symlinks, foreign owners, broad modes, hard links,
-// and over-size metadata before it is read.
-func VerifyOwnedEntry(path string, info os.FileInfo, limit int64) error {
-	var stat unix.Stat_t
-	if err := unix.Lstat(path, &stat); err != nil {
-		return err
+// ReadOwnedEntry verifies and reads the same file handle, at most limit bytes.
+func ReadOwnedEntry(path string, limit int64) ([]byte, error) {
+	f, err := openPrivateFile(path, unix.O_RDONLY)
+	if err != nil {
+		return nil, err
 	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
-		return fmt.Errorf("peer metadata must be a regular file: %s", path)
-	}
-	if stat.Mode&0777 != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
-		return fmt.Errorf("peer metadata must be a private owned file with one link: %s", path)
-	}
-	if info.Size() > limit {
-		return fmt.Errorf("peer metadata exceeds %d bytes: %s", limit, path)
-	}
-	return nil
+	defer f.Close()
+	return readBoundedEntry(f, limit)
 }
 
-// RemoveOwned deletes one registry-owned entry only when it is not a symlink
-// and belongs to the current user.
+// RemoveOwned deletes private registry metadata, never following symlinks.
 func RemoveOwned(path string) error {
 	var stat unix.Stat_t
 	if err := unix.Lstat(path, &stat); err != nil {
 		return err
 	}
-	if stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
-		return fmt.Errorf("refusing to remove an entry this user does not own: %s", path)
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0777 != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+		return fmt.Errorf("refusing to remove a non-private registry entry: %s", path)
 	}
-	switch stat.Mode & unix.S_IFMT {
-	case unix.S_IFREG, unix.S_IFSOCK:
-		return os.Remove(path)
-	default:
-		return fmt.Errorf("refusing to remove a non-registry entry: %s", path)
-	}
+	return os.Remove(path)
 }
 
 // PeerEndpoint is the local transport address for one session.

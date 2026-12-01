@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/colmugx/cetas/cetas-go/internal/peertransport"
 )
@@ -137,7 +138,7 @@ type Service struct {
 // Start acquires the lease, binds the endpoint, publishes the descriptor, and
 // serves accepted connections. A second live owner gets ErrLeaseHeld.
 func Start(cfg Config) (*Service, error) {
-	if !isSessionID(cfg.SessionID) {
+	if !validRegistrySession(cfg.SessionID) {
 		return nil, fmt.Errorf("%w: session_id", ErrInvalidField)
 	}
 	if cfg.Policy.Inbound == "" {
@@ -173,7 +174,7 @@ func Start(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	endpoint := registry.endpointPath(cfg.SessionID)
-	listener, err := peertransport.Listen(endpoint)
+	listener, err := lease.Listen(endpoint)
 	if err != nil {
 		_ = lease.Close()
 		return nil, err
@@ -234,9 +235,7 @@ func (s *Service) resolveName(cfg Config) string {
 	if name == "" {
 		name = cfg.Surface.String() + "-" + cfg.SessionID
 	}
-	if len(name) > 64 {
-		name = name[:64]
-	}
+	name = clipAlias(strings.ToValidUTF8(name, "\uFFFD"), 64)
 	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
 	defer cancel()
 	peers, _ := s.registry.List(ctx, cfg.SessionID)
@@ -247,16 +246,24 @@ func (s *Service) resolveName(cfg Config) string {
 	if !taken[name] {
 		return name
 	}
-	for i := 2; i < 100; i++ {
-		candidate := fmt.Sprintf("%s-%d", name, i)
-		if len(candidate) > 64 {
-			candidate = candidate[:64]
-		}
+	for i := 2; ; i++ {
+		suffix := fmt.Sprintf("-%d", i)
+		candidate := clipAlias(name, 64-len(suffix)) + suffix
 		if !taken[candidate] {
 			return candidate
 		}
 	}
-	return name
+}
+
+// clipAlias trims a valid UTF-8 name at a code point boundary within limit.
+func clipAlias(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+	for !utf8.RuneStart(name[limit]) {
+		limit--
+	}
+	return name[:limit]
 }
 
 // String is the wire spelling of a surface.
@@ -266,18 +273,19 @@ func (s Surface) String() string { return string(s) }
 func (s *Service) SessionID() string { return s.descriptor.SessionID }
 
 // Descriptor is a copy of the published metadata.
-func (s *Service) Descriptor() Descriptor { return s.descriptor }
+func (s *Service) Descriptor() Descriptor {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.descriptor
+}
 
 // SetBusy republishes presence and resolves idle subscriptions. The host calls
 // it at turn boundaries, so both discovery and a waiting subscriber see this
 // session's own activity report instead of another process guessing.
 func (s *Service) SetBusy(busy bool) error {
-	if s.closed.Load() {
-		return nil
-	}
 	s.mu.Lock()
-	if s.descriptor.Busy == busy {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.closed.Load() || s.descriptor.Busy == busy {
 		return nil
 	}
 	s.descriptor.Busy = busy
@@ -286,9 +294,7 @@ func (s *Service) SetBusy(busy bool) error {
 	// a transition to idle can actually resolve a notice.
 	close(s.idleWake)
 	s.idleWake = make(chan struct{})
-	descriptor := s.descriptor
-	s.mu.Unlock()
-	return s.registry.Publish(descriptor)
+	return s.registry.Publish(s.descriptor)
 }
 
 // Close stops admission, removes only this session's registry entries, and
@@ -337,9 +343,7 @@ func (s *Service) acceptLoop() {
 // on the connection the request arrived on.
 func (s *Service) handleConn(conn net.Conn) {
 	defer conn.Close()
-	if deadline := time.Now().Add(10 * time.Second); true {
-		_ = conn.SetReadDeadline(deadline)
-	}
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	reader := bufio.NewReader(conn)
 	line, err := peertransport.ReadFrame(reader)
 	if err != nil {
@@ -892,9 +896,6 @@ func (s *Service) exchangeFrame(ctx context.Context, target Descriptor, msg Mess
 	if msg.FromSession == target.SessionID {
 		return Ack{}, Reply{}, nil, ErrSelfDelivery
 	}
-	if target.Endpoint != s.registry.endpointFor(target.SessionID) {
-		return Ack{}, Reply{}, nil, fmt.Errorf("%w: target endpoint is not the registry endpoint", ErrInvalidField)
-	}
 	line, err := msg.Encode()
 	if err != nil {
 		return Ack{}, Reply{}, nil, err
@@ -905,25 +906,19 @@ func (s *Service) exchangeFrame(ctx context.Context, target Descriptor, msg Mess
 	}
 	dialCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	path := strings.TrimPrefix(target.Endpoint, "uds:")
-	path = strings.TrimPrefix(path, "pipe:")
-	conn, err := peertransport.Dial(dialCtx, path)
+	conn, err := s.registry.dial(dialCtx, target.SessionID, target.Endpoint)
 	if err != nil {
-		return Ack{}, Reply{}, nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return Ack{}, Reply{}, nil, err
 	}
 	defer conn.Close()
-	// A caller that gives up must also release the socket: a subscription can
-	// otherwise sit on its deadline after the requester has moved on.
-	stopWatch := make(chan struct{})
-	defer close(stopWatch)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-stopWatch:
+	// Cancellation without a deadline must also unblock frame I/O.
+	stop := context.AfterFunc(dialCtx, func() { _ = conn.Close() })
+	defer stop()
+	if deadline, ok := dialCtx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return Ack{}, Reply{}, nil, err
 		}
-	}()
-	_ = conn.SetDeadline(deadline)
+	}
 	if err := peertransport.WriteFrame(conn, line); err != nil {
 		return Ack{}, Reply{}, nil, err
 	}
@@ -965,7 +960,8 @@ func (s *Service) exchangeFrame(ctx context.Context, target Descriptor, msg Mess
 	}
 	replyLine, err := peertransport.ReadFrame(reader)
 	if err != nil {
-		if errors.Is(err, os.ErrDeadlineExceeded) || strings.Contains(err.Error(), "deadline") {
+		var netErr net.Error
+		if errors.Is(dialCtx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
 			return ack, Reply{}, nil, ErrTimeout
 		}
 		return ack, Reply{}, nil, err

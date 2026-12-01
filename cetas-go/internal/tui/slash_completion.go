@@ -26,6 +26,7 @@ var nativeSlashCommands = []nativeSlashCommand{
 	{"/rewind", "Restore an earlier prompt", false},
 	{"/login", "Sign in to a provider", true},
 	{"/logout", "Sign out of a provider", true},
+	{"/credentials", "Choose where credentials are stored", true},
 	{"/permission", "Set the permission mode", true},
 	{"/skills", "Browse installed skills", false},
 	{"/compact", "Compact session context", false},

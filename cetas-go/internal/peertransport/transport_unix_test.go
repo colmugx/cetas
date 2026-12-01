@@ -6,60 +6,14 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-func TestProcessHelper(t *testing.T) {
-	mode := os.Getenv("CETAS_PEER_HELPER")
-	if mode == "" {
-		return
-	}
-	switch mode {
-	case "lease":
-		l, err := AcquireLease(os.Getenv("CETAS_PEER_PATH"))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
-		}
-		fmt.Fprintln(os.Stdout, "held")
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-		l.Close()
-	case "dial":
-		c, err := Dial(context.Background(), os.Getenv("CETAS_PEER_PATH"))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(3)
-		}
-		defer c.Close()
-		if err := WriteFrame(c, []byte(`{"value":"cross-process"}`)); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(4)
-		}
-	case "check-lease":
-		_, err := AcquireLease(os.Getenv("CETAS_PEER_PATH"))
-		if !errors.Is(err, ErrLeaseHeld) {
-			fmt.Fprintf(os.Stderr, "wanted ErrLeaseHeld, got %v", err)
-			os.Exit(5)
-		}
-	default:
-		os.Exit(6)
-	}
-	os.Exit(0)
-}
-
-func helperCommand(mode, path string) *exec.Cmd {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestProcessHelper$")
-	cmd.Env = append(os.Environ(), "CETAS_PEER_HELPER="+mode, "CETAS_PEER_PATH="+path)
-	return cmd
-}
 
 func TestCrossProcessUnixSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "p", "s")
@@ -91,59 +45,6 @@ func TestCrossProcessUnixSocket(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestKernelLeaseAcrossProcessesAndCrashRelease(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "p", "owner.lock")
-	cmd := helperCommand("lease", path)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdin.Close()
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-	})
-	ready := make(chan string, 1)
-	go func() { line, _ := bufio.NewReader(stdout).ReadString('\n'); ready <- line }()
-	select {
-	case line := <-ready:
-		if strings.TrimSpace(line) != "held" {
-			t.Fatalf("lease helper: %q", line)
-		}
-	case <-time.After(5 * time.Second):
-		cmd.Process.Kill()
-		t.Fatal("lease helper did not start")
-	}
-	if active, err := LeaseActive(path); err != nil || !active {
-		t.Fatalf("expected live owner: active=%t, err=%v", active, err)
-	}
-	check := helperCommand("check-lease", path)
-	if output, err := check.CombinedOutput(); err != nil {
-		t.Fatalf("second process did not observe the held lease: %s: %v", output, err)
-	}
-	if err := cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_ = cmd.Wait()
-	if active, err := LeaseActive(path); err != nil || active {
-		t.Fatalf("expected stale lease: active=%t, err=%v", active, err)
-	}
-	lease, err := AcquireLease(path)
-	if err != nil {
-		t.Fatalf("kernel did not release lease after owner death: %v", err)
-	}
-	lease.Close()
 }
 
 func TestBoundedFrame(t *testing.T) {
@@ -203,4 +104,97 @@ func TestProbeDoesNotCreateMissingLease(t *testing.T) {
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("probe created a file: %v", err)
 	}
+}
+
+func TestLeasedSocketRecovery(t *testing.T) {
+	// MKdtemp's path and the leaf lengths matter on Darwin's short sun_path.
+	dir, err := os.MkdirTemp("", "ps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := PeerEndpoint(dir, "s")
+	leasePath := filepath.Join(dir, "s.lock")
+
+	t.Run("owner crash leaves a recoverable socket", func(t *testing.T) {
+		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.SetUnlinkOnClose(false)
+		if err := ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if ln, err := Listen(path); err == nil {
+			ln.Close()
+			t.Fatal("listen without a lease replaced a stale socket")
+		}
+		lease, err := AcquireLease(leasePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Close()
+		rebound, err := lease.Listen(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rebound.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		c, err := Dial(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	})
+
+	t.Run("keep live and unverified entries", func(t *testing.T) {
+		lease, err := AcquireLease(leasePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Close()
+		live, err := Listen(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ln, err := lease.Listen(path); err == nil {
+			ln.Close()
+			t.Error("replaced a live socket")
+		}
+		if err := live.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		other := filepath.Join(dir, "other")
+		if err := os.WriteFile(other, []byte("sentinel"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, path); err != nil {
+			t.Fatal(err)
+		}
+		if ln, err := lease.Listen(path); err == nil {
+			ln.Close()
+			t.Error("replaced a symlink")
+		}
+		if dest, err := os.Readlink(path); err != nil || dest != other {
+			t.Fatalf("symlink changed: %q, %v", dest, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("sentinel"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if ln, err := lease.Listen(path); err == nil {
+			ln.Close()
+			t.Error("replaced a regular file")
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != "sentinel" {
+			t.Fatalf("regular file changed: %q, %v", b, err)
+		}
+	})
 }

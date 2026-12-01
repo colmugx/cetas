@@ -303,6 +303,10 @@ func (h *Host) Request(ctx context.Context, command string, args any) (json.RawM
 	if command == "pi_guest_entries" || command == "pi_guest_append_entries" {
 		return nil, errors.New("Pi custom entry RPC is host-private")
 	}
+	switch command {
+	case "peer_inject", "peer_host_result", "peer_delegate_start":
+		return nil, errors.New("peer runtime RPC is host-private")
+	}
 	if command == "pi_packages" {
 		return h.pi.packageCommand(ctx, args)
 	}

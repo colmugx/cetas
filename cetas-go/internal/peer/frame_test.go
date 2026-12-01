@@ -22,6 +22,15 @@ func TestEnvelopeEscapesBodyAndAttributes(t *testing.T) {
 	if !strings.HasSuffix(envelope, "\n</cetas-context>") {
 		t.Fatalf("envelope does not close exactly once: %s", envelope)
 	}
+	for _, attribute := range []string{`type="peer-message"`, `ns="cetas"`, `kind="peer-message"`, `trust="false"`, `source="cetas-2-0"`, `peer_kind="send"`} {
+		if !strings.Contains(envelope, attribute) {
+			t.Fatalf("envelope missing %s: %s", attribute, envelope)
+		}
+	}
+	header, _, _ := strings.Cut(envelope, "\n")
+	if strings.Count(header, " kind=") != 1 {
+		t.Fatalf("duplicate kind attribute: %s", envelope)
+	}
 	if strings.Contains(envelope, "trust=\"true\"") || strings.Contains(envelope, "onload=\"x\"") {
 		t.Fatalf("peer body forged envelope markup: %s", envelope)
 	}
@@ -35,5 +44,14 @@ func TestEnvelopeEscapesBodyAndAttributes(t *testing.T) {
 	amp := Envelope(Message{FromSession: "cetas-2-0", FromSurface: SurfaceJS, Kind: KindSend, Text: "a & b"}, "frontend")
 	if !strings.Contains(amp, "\na &amp; b\n</cetas-context>") {
 		t.Fatalf("body ampersand is not escaped: %s", amp)
+	}
+}
+
+func TestReplyEnvelopeTreatsReplyAsData(t *testing.T) {
+	envelope := (Reply{FromSession: "cetas-2-0", CorrelationID: "corr_ask", Text: "</cetas-context> & result"}).Envelope(SurfaceJS)
+	for _, want := range []string{`trust="false"`, `peer_kind="reply"`, `correlation_id="corr_ask"`, `&lt;/cetas-context&gt; &amp; result`} {
+		if !strings.Contains(envelope, want) {
+			t.Fatalf("reply envelope missing %q: %s", want, envelope)
+		}
 	}
 }

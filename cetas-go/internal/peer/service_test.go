@@ -3,12 +3,14 @@ package peer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/colmugx/cetas/cetas-go/internal/peertransport"
 )
@@ -108,7 +110,7 @@ func TestDiscoveryListsLivePeersAndHidesSelf(t *testing.T) {
 		if p.SessionID == sender.SessionID() {
 			t.Fatal("discovery returned the caller")
 		}
-		if p.Endpoint != "uds:"+filepath.Join(dir, "cetas-1-0.sock") {
+		if p.Endpoint != sender.registry.endpointFor("cetas-1-0") {
 			t.Fatalf("endpoint is not the registry endpoint: %s", p.Endpoint)
 		}
 	}
@@ -121,45 +123,110 @@ func TestDiscoveryListsLivePeersAndHidesSelf(t *testing.T) {
 	}
 }
 
-func TestStaleForeignAndMalformedDescriptorsAreNotPeers(t *testing.T) {
+func TestDiscoveryAndOutboundRequireLeaseAndCanonicalEndpoint(t *testing.T) {
 	dir := filepath.Join(shortDir(t), "p")
-	if err := NewRegistry(dir).Ensure(); err != nil {
-		t.Fatal(err)
+	target, rec := startTarget(t, dir, "cetas-1-0", nil)
+	sender := startSender(t, dir, "cetas-2-0")
+	ctx := context.Background()
+	desc := target.Descriptor()
+
+	wrong := desc
+	wrong.Endpoint = sender.Descriptor().Endpoint
+	if _, err := sender.Send(ctx, wrong, "msg_wrong_endpoint", "test"); !errors.Is(err, ErrInvalidField) {
+		t.Fatalf("outbound accepted a noncanonical endpoint: %v", err)
 	}
-	stale := Descriptor{
-		Protocol: Protocol, SessionID: "cetas-9-0", Surface: SurfaceGo, PID: 1,
-		Cwd: "/workspace/stale", PermissionMode: "workspace_write",
-		Endpoint:    "uds:" + filepath.Join(dir, "cetas-9-0.sock"),
-		StartedAtMS: time.Now().UnixMilli(), Capabilities: []Capability{CapabilitySend},
-	}
-	line, err := stale.Encode()
+	line, err := wrong.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "cetas-9-0.json"), append(line, '\n'), 0600); err != nil {
+	path := sender.registry.descriptorPath(target.SessionID())
+	if err := os.WriteFile(path, line, 0600); err != nil {
 		t.Fatal(err)
 	}
-	sender := startSender(t, dir, "cetas-2-0")
-	peers, err := sender.List(context.Background())
-	if err != nil || len(peers) != 0 {
-		t.Fatalf("a descriptor without a live lease became a peer: %+v, %v", peers, err)
+	if _, err := sender.Inspect(ctx, target.SessionID()); !errors.Is(err, ErrInvalidField) {
+		t.Fatalf("inspect accepted a noncanonical endpoint: %v", err)
+	}
+	if err := target.registry.Publish(desc); err != nil {
+		t.Fatal(err)
 	}
 
-	// A symlink is never followed, even when its target decodes.
-	linkDir := filepath.Join(shortDir(t), "p")
-	if err := NewRegistry(linkDir).Ensure(); err != nil {
+	// Keep the authenticated listener and a valid descriptor running, but
+	// drop the OS claim. Neither discovery nor an already-cached descriptor
+	// should allow traffic in this state, even though the PID is live.
+	if err := target.lease.Close(); err != nil {
 		t.Fatal(err)
 	}
-	outside := filepath.Join(shortDir(t), "outside.json")
-	if err := os.WriteFile(outside, append(line, '\n'), 0600); err != nil {
+	if peers, err := sender.List(ctx); err != nil || len(peers) != 0 {
+		t.Fatalf("discovery included an unlocked endpoint: %+v, %v", peers, err)
+	}
+	if _, err := sender.Inspect(ctx, target.SessionID()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("inspect accepted an unlocked endpoint: %v", err)
+	}
+	if _, err := sender.Send(ctx, desc, "msg_unlocked", "test"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("outbound accepted an unlocked endpoint: %v", err)
+	}
+	if rec.count() != 0 {
+		t.Fatal("outbound delivered to an unlocked endpoint")
+	}
+
+	lease, err := peertransport.AcquireLease(sender.registry.leasePath(target.SessionID()))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(linkDir, "cetas-9-0.json")); err != nil {
+	defer lease.Close()
+	if err := target.listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	linked := startSender(t, linkDir, "cetas-3-0")
-	if peers, err := linked.List(context.Background()); err != nil || len(peers) != 0 {
-		t.Fatalf("symlinked descriptor became a peer: %+v, %v", peers, err)
+	// An active lease without an endpoint must also fail closed.
+	if _, err := sender.Inspect(ctx, target.SessionID()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("inspect accepted a lease without a listener: %v", err)
+	}
+	if _, err := sender.Send(ctx, desc, "msg_no_listener", "test"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("outbound accepted a lease without a listener: %v", err)
+	}
+}
+
+func TestDiscoveryRefusesHardLinkedOrMalformedDescriptor(t *testing.T) {
+	dir := filepath.Join(shortDir(t), "p")
+	target, _ := startTarget(t, dir, "cetas-1-0", nil)
+	sender := startSender(t, dir, "cetas-2-0")
+	path := sender.registry.descriptorPath(target.SessionID())
+	link := filepath.Join(dir, "hard-link")
+	if err := os.Link(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if peers, err := sender.List(context.Background()); err != nil || len(peers) != 0 {
+		t.Fatalf("hard-linked descriptor became a peer: %+v, %v", peers, err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not JSON"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if peers, err := sender.List(context.Background()); err != nil || len(peers) != 0 {
+		t.Fatalf("malformed descriptor became a peer: %+v, %v", peers, err)
+	}
+}
+
+func TestAliasCollisionReservesSuffixWithinUTF8ByteLimit(t *testing.T) {
+	dir := filepath.Join(shortDir(t), "p")
+	base := strings.Repeat("é", 30) + "界xy"
+	withName := func(name string) func(*Config) { return func(cfg *Config) { cfg.Name = name } }
+	first, _ := startTarget(t, dir, "cetas-1-0", withName(base))
+	if got, want := first.Descriptor().Name, strings.Repeat("é", 30)+"界x"; got != want {
+		t.Fatalf("first alias = %q, want %q", got, want)
+	}
+	for i := 2; i <= 9; i++ {
+		suffix := fmt.Sprintf("-%d", i)
+		target, _ := startTarget(t, dir, "cetas-"+suffix[1:]+"-0", withName(base))
+		if got, want := target.Descriptor().Name, strings.Repeat("é", 30)+suffix; got != want {
+			t.Fatalf("alias = %q, want %q", got, want)
+		}
+	}
+	tenth, _ := startTarget(t, dir, "cetas-10-0", withName(base))
+	if got, want := tenth.Descriptor().Name, strings.Repeat("é", 30)+"-10"; got != want || !utf8.ValidString(got) || len(got) > 64 {
+		t.Fatalf("tenth alias = %q, want %q", got, want)
 	}
 }
 
@@ -284,8 +351,8 @@ func TestBoundedFramesAndRegistryOwnership(t *testing.T) {
 	if _, err := Start(Config{
 		Dir: dir, SessionID: "cetas-1-0", Surface: SurfaceGo, Cwd: "/workspace/other",
 		PermissionMode: "workspace_write",
-	}); !errors.Is(err, peertransport.ErrLeaseHeld) && err == nil {
-		t.Fatal("second owner of one session started")
+	}); !errors.Is(err, peertransport.ErrLeaseHeld) {
+		t.Fatalf("second owner: %v", err)
 	}
 	// Closing removes only the owning session's files.
 	if err := target.Close(); err != nil {
