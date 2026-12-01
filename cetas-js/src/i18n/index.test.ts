@@ -28,3 +28,13 @@ test("CLI overrides environment, which overrides shared settings", () => {
     expect(getLocale()).toBe("en-US");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test("unsupported system locale does not mask later supported variables", () => {
+  const home = mkdtempSync(join(tmpdir(), "cetas-i18n-"));
+  try {
+    expect(resolveLocale({ argv: [], home, env: { LC_ALL: "C.UTF-8", LC_MESSAGES: "zh_CN.UTF-8", LANG: "en_US.UTF-8" } })).toBe("zh-CN");
+    expect(resolveLocale({ argv: [], home, env: { LC_ALL: "fr_FR", LC_MESSAGES: "C", LANG: "zh_CN" } })).toBe("zh-CN");
+    expect(resolveLocale({ argv: [], home, env: { LC_ALL: "fr_FR", LANG: "C" }, systemLocale: "zh-CN" })).toBe("en-US");
+    expect(resolveLocale({ argv: [], home, env: {}, systemLocale: "zh-CN" })).toBe("zh-CN");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

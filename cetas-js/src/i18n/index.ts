@@ -71,8 +71,14 @@ export function resolveLocale(options: LocaleOptions = {}): Locale {
       return locale;
     }
   }
-  return normalizeLocale(env.LC_ALL || env.LC_MESSAGES || env.LANG || options.systemLocale ||
-    Intl.DateTimeFormat().resolvedOptions().locale) ?? "en-US";
+  for (const candidate of [env.LC_ALL, env.LC_MESSAGES, env.LANG]) {
+    const locale = normalizeLocale(candidate);
+    if (locale) return locale;
+  }
+  // Match the native host when explicit system environment variables exist:
+  // unsupported values must not mask a later supported locale.
+  if (env.LC_ALL || env.LC_MESSAGES || env.LANG) return "en-US";
+  return normalizeLocale(options.systemLocale || Intl.DateTimeFormat().resolvedOptions().locale) ?? "en-US";
 }
 export function saveLocalePreference(home: string, locale: Locale): void {
   const dir = join(home, ".cetas");
