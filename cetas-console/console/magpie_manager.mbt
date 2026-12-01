@@ -202,7 +202,7 @@ priv struct MagpieHostSettings {
 async fn read_magpie_host_settings(
   fs : &@workspace.WorkspaceFs,
   home~ : String,
-  cred_store~ : @credentials.FileProviderCredentialStore,
+  cred_store~ : &@oauth.ProviderCredentialStore,
   warn~ : async (String) -> Unit noraise,
 ) -> MagpieHostSettings? raise @posoco.CompositionError {
   let text = match
@@ -387,7 +387,7 @@ async fn resolve_console_magpie_binding(
     read_magpie_host_settings(
       fs,
       home~,
-      cred_store=credential_store(fs, home),
+      cred_store=credential_store(fs, home) catch { _ => return None },
       warn~,
     ) {
     Some(settings) => Some(bind_magpie_manager(settings))
@@ -906,7 +906,13 @@ pub async fn ConsoleRuntime::configure_magpie(
   if key != "" {
     // The credential is written only after the probe and the address
     // succeeded; a failed write rolls the address back.
-    credential_store(self.fs, self.home).write(
+    let store = credential_store(self.fs, self.home) catch {
+      _ => {
+        self.restore_settings_snapshot(settings_path, snapshot)
+        return Err("gateway credential storage is unavailable")
+      }
+    }
+    store.write(
       MAGPIE_PROVIDER_ID,
       @oauth.ProviderCredential::ApiKey(
         @oauth.ApiKeyCredential::ApiKeyCredential(secret=key),

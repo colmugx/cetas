@@ -15,14 +15,11 @@
 /// Cetas home directory (`~/.cetas/credentials`), persisted through the host's
 /// `WorkspaceFs`. Credentials live under HOME, never the project working tree,
 /// so they cannot be committed to a repository.
-fn credential_store(
+async fn credential_store(
   fs : &@workspace.WorkspaceFs,
   home : String,
-) -> @credentials.FileProviderCredentialStore {
-  @credentials.FileProviderCredentialStore(
-    fs,
-    @cetas_core.credentials_path(home),
-  )
+) -> &@oauth.ProviderCredentialStore raise @posoco.CompositionError {
+  @cetas_core.open_provider_credential_store(fs, home~)
 }
 
 ///|
@@ -259,7 +256,7 @@ async fn ConsoleRuntime::install_provider_catalog(
   provider_id : String,
   settings : Map[String, Json],
 ) -> Unit {
-  let store = credential_store(self.fs, self.home)
+  let store = credential_store(self.fs, self.home) catch { _ => return }
   let ctx = @devkit.ExtContext::default()
   let factories = @cetas_core.all_provider_factories(ctx, settings)
   let snapshot = @cetas_core.read_credential_snapshot(
@@ -379,10 +376,10 @@ pub async fn ConsoleRuntime::login(
   ) catch {
     error => return login_failure_json(provider, selected, error.to_string())
   }
-  credential_store(self.fs, self.home).write(
-    outcome.provider_id,
-    outcome.credential,
-  ) catch {
+  let store = credential_store(self.fs, self.home) catch {
+    error => return login_failure_json(provider, selected, error.to_string())
+  }
+  store.write(outcome.provider_id, outcome.credential) catch {
     error =>
       return login_failure_json(
         provider,
@@ -411,9 +408,14 @@ pub async fn ConsoleRuntime::logout(
   if !provider_id_is_valid(provider) {
     return logout_failure_json(provider, "invalid provider id: " + provider)
   }
-  let path = @cetas_core.credentials_path(self.home) + "/" + provider + ".json"
-  let present = self.fs.exists(path) catch { _ => false }
-  credential_store(self.fs, self.home).delete(provider) catch {
+  let store = credential_store(self.fs, self.home) catch {
+    error => return logout_failure_json(provider, error.to_string())
+  }
+  let stored : @oauth.ProviderCredential? = store.read(provider) catch {
+    _ => None
+  }
+  let present = stored is Some(_)
+  store.delete(provider) catch {
     error =>
       return logout_failure_json(
         provider,
@@ -497,7 +499,7 @@ async fn ConsoleRuntime::provider_display_names(
   for row in rows {
     wanted[row.0] = ()
   }
-  let store = credential_store(self.fs, self.home)
+  let store = credential_store(self.fs, self.home) catch { _ => return names }
   let factories = @cetas_core.all_provider_factories(
     @devkit.ExtContext::default(),
     settings,
@@ -587,7 +589,14 @@ pub async fn ConsoleRuntime::providers_json(self : ConsoleRuntime) -> Json {
   }
   let rows = provider_inventory(settings)
   let names = self.provider_display_names(rows, settings)
-  let store = credential_store(self.fs, self.home)
+  let store = credential_store(self.fs, self.home) catch {
+    _ =>
+      return Json::object({
+        "providers": Json::array([]),
+        "oauthProviders": Json::array([]),
+        "authProviders": Json::array([]),
+      })
+  }
   let providers : Array[Json] = []
   for row in rows {
     let (provider_id, methods) = row

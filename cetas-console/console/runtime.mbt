@@ -28,6 +28,10 @@ pub struct ConsoleConfig {
   /// environment-gated, so the cost inside a non-herdr pane is one probe.
   herdr_presence : Bool
   session_backend : ConsoleSessionBackend?
+  /// Opt-in for the interactive `/credentials` command. Only a terminal host
+  /// may change the backend; server-style hosts read the shared setting
+  /// without offering a switch.
+  credential_commands : Bool
 }
 
 ///|
@@ -41,6 +45,7 @@ pub fn console_config(
   permission_mode~ : @permission.PermissionMode = @permission.PermissionMode::WorkspaceWrite,
   herdr_presence~ : Bool = false,
   session_backend~ : ConsoleSessionBackend? = None,
+  credential_commands~ : Bool = false,
 ) -> ConsoleConfig {
   {
     fs,
@@ -52,6 +57,7 @@ pub fn console_config(
     permission_mode,
     herdr_presence,
     session_backend,
+    credential_commands,
   }
 }
 
@@ -157,6 +163,8 @@ pub struct ConsoleRuntime {
   /// not silently drop reporting.
   herdr_presence : Bool
   session_backend : ConsoleSessionBackend?
+  /// `/credentials` opt-in, carried from `ConsoleConfig`.
+  credential_commands : Bool
   /// Host I/O task group (MCP connections, provider tool planes).
   group : @async.TaskGroup
   /// Session-lifetime task group on posoco's core-async stack: the quota
@@ -417,6 +425,7 @@ async fn ConsoleRuntime::compose_handle(
         self.native_ui,
         self.native_pi_enabled,
         self.herdr_presence,
+        self.credential_commands,
         session_id,
       ),
     ) catch {
@@ -557,6 +566,7 @@ async fn compose_session_agent(
   native_ui : Bool,
   native_pi_enabled : Bool,
   herdr_presence : Bool,
+  credential_commands : Bool,
   session_id : String,
 ) -> SessionHandle {
   let warn = async fn(text : String) noraise {
@@ -702,6 +712,11 @@ async fn compose_session_agent(
     Some(host)
   } else {
     None
+  }
+  if credential_commands {
+    tail_exts.push(
+      credential_backend_extension(fs, home~, ui_port) as &@posoco.Extension,
+    )
   }
   // MCP joins as a tail extension: its live tools arrive after the session's
   // routing capture, so the static catalog stays free of duplicates.
@@ -928,6 +943,7 @@ pub async fn ConsoleRuntime::switch_workspace(
           self.native_pi_enabled,
           self.herdr_presence,
           self.session_backend,
+          self.credential_commands,
         ),
       ) catch {
         error => Err(error.to_string())
@@ -1012,6 +1028,7 @@ pub async fn ConsoleRuntime::resume_workspace_session(
               self.native_pi_enabled,
               self.herdr_presence,
               self.session_backend,
+              self.credential_commands,
             ),
           ) catch {
             error => Err(error.to_string())
@@ -1592,6 +1609,7 @@ async fn build_workspace(
   native_pi_enabled : Bool,
   herdr_presence : Bool,
   backend : ConsoleSessionBackend?,
+  credential_commands : Bool,
 ) -> WorkspaceRuntime {
   let warn = workspace_warn(hub, native_ui, label)
   let platform = @cetas_core.build_cetas_platform(
@@ -1724,6 +1742,11 @@ async fn build_workspace(
   } else {
     None
   }
+  if credential_commands {
+    tail_exts.push(
+      credential_backend_extension(fs, home~, ui_port) as &@posoco.Extension,
+    )
+  }
   // MCP joins as a tail extension: its live tools arrive after the session's
   // routing capture, so the static catalog stays free of duplicates.
   let mcp_bridge = compose_mcp_bridge(
@@ -1825,6 +1848,7 @@ pub async fn compose_console_runtime(
     config.native_pi_enabled,
     config.herdr_presence,
     backend,
+    config.credential_commands,
   )
   let workspaces : Map[String, WorkspaceRuntime] = Map::from_array([
     (cwd, first),
@@ -1843,6 +1867,7 @@ pub async fn compose_console_runtime(
     startup_permission: config.permission_mode,
     herdr_presence: config.herdr_presence,
     session_backend: backend,
+    credential_commands: config.credential_commands,
     group,
     lifetime_group,
     hub,

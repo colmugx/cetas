@@ -21,7 +21,7 @@ pub async fn compose_console_runtime(ConsoleConfig, String, @async.TaskGroup, li
 
 pub fn console_bootstrap(&@posoco-ext-workspace.WorkspaceFs, String, (String) -> Unit, native_ui? : Bool) -> ConsoleBootstrap
 
-pub fn console_config(&@posoco-ext-workspace.WorkspaceFs, String, String, String, native_ui? : Bool, native_pi_enabled? : Bool, permission_mode? : @posoco-ext-permission.PermissionMode, herdr_presence? : Bool, session_backend? : @session.ConsoleSessionBackend?) -> ConsoleConfig
+pub fn console_config(&@posoco-ext-workspace.WorkspaceFs, String, String, String, native_ui? : Bool, native_pi_enabled? : Bool, permission_mode? : @posoco-ext-permission.PermissionMode, herdr_presence? : Bool, session_backend? : @session.ConsoleSessionBackend?, credential_commands? : Bool) -> ConsoleConfig
 
 pub fn release_herdr_presence() -> Unit
 
@@ -38,7 +38,9 @@ pub struct ConsoleBootstrap {
   native_ui : Bool
 }
 pub fn ConsoleBootstrap::cancel_all(Self) -> Unit
+pub fn ConsoleBootstrap::credentials_json(Self) -> @json.Json
 pub fn ConsoleBootstrap::emit_event(Self, String, extra? : Array[(String, @json.Json)]) -> Unit
+pub async fn ConsoleBootstrap::invoke_credentials(Self, @json.Json) -> @json.Json
 pub async fn ConsoleBootstrap::login(Self, String, String) -> String
 pub async fn ConsoleBootstrap::providers_json(Self) -> @json.Json
 pub fn ConsoleBootstrap::resolve_ui(Self, String, String) -> Unit
@@ -53,6 +55,7 @@ pub struct ConsoleConfig {
   permission_mode : @posoco-ext-permission.PermissionMode
   herdr_presence : Bool
   session_backend : @session.ConsoleSessionBackend?
+  credential_commands : Bool
 }
 
 pub(all) struct ConsolePlanReview {
@@ -72,6 +75,7 @@ pub struct ConsoleRuntime {
   startup_permission : @posoco-ext-permission.PermissionMode
   herdr_presence : Bool
   session_backend : @session.ConsoleSessionBackend?
+  credential_commands : Bool
   group : @async.TaskGroup
   lifetime_group : @async.TaskGroup?
   hub : EventHub

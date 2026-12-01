@@ -113,10 +113,13 @@ pub async fn ConsoleBootstrap::login(
   if @async.is_being_cancelled() {
     return login_failure_json(provider, selected, "authentication cancelled")
   }
-  credential_store(self.fs, self.home).write(
-    outcome.provider_id,
-    outcome.credential,
-  ) catch {
+  let store = credential_store(self.fs, self.home) catch {
+    _ =>
+      return login_failure_json(
+        provider, selected, "credential store unavailable",
+      )
+  }
+  store.write(outcome.provider_id, outcome.credential) catch {
     _ =>
       return login_failure_json(
         provider, selected, "credential could not be saved",
