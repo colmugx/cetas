@@ -5,6 +5,7 @@
  */
 
 import type { PiPackagesSummary } from "./pi-packages.ts";
+import type { HeldMail } from "./peer/runtime.ts";
 import type { QuestionAnswerResponse } from "../controllers/question-answer.ts";
 
 export type AppState = "needs_setup" | "ready" | "running" | "shutting_down";
@@ -360,6 +361,20 @@ export interface CetasAgentBridge<AgentHandle = unknown> {
    * without it shows the current folder only.
    */
   sessionCatalog?(home: string): Promise<string>;
+  /**
+   * Held peer mail parked for an explicit local release (M7). Human-facing
+   * only: the model's `peer_*` tool channel can neither list nor release held
+   * mail. Optional; a bridge without an M7 runtime returns an empty list.
+   */
+  peerHeldMail?(): Promise<readonly HeldMail[]>;
+  /**
+   * Release one held peer message into the session. This is the *only* path
+   * that delivers held mail, and only a local human action calls it.
+   * Optional; callers treat an absent bridge as "nothing to release".
+   */
+  releasePeerHeld?(messageId: string): Promise<boolean>;
+  /** Discard one held peer message without delivering it. Optional. */
+  discardPeerHeld?(messageId: string): Promise<boolean>;
 }
 
 export interface CommandParameter {

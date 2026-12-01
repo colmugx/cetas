@@ -204,48 +204,6 @@ impl @posoco.SessionPort for CetasChildSessionStore with fn truncate(
 }
 
 ///|
-/// Child transcript state is memory-only unless the ticket runtime injects a
-/// durable store. The generic subagent resume registry remains Agent-lifetime,
-/// so a fresh process does not accidentally reuse stale `subagent-1` data.
-priv struct CetasChildIo {
-  store : CetasChildSessionStore
-  observers : Array[&@posoco.Observer]
-}
-
-///|
-impl @posoco.Extension for CetasChildIo with fn extension_id(
-  _self : CetasChildIo,
-) -> String {
-  "cetas_child_io"
-}
-
-///|
-impl @posoco.Extension for CetasChildIo with fn manifest(self : CetasChildIo) -> @posoco.ExtensionManifest {
-  @posoco.ExtensionManifest(
-    id="cetas_child_io",
-    sessions=[self.store as &@posoco.SessionPort],
-    observers=self.observers,
-  )
-}
-
-///|
-/// Yolo widens every child posture the kind left open; a ReadOnly kind is an
-/// explicit capability restriction and stays ReadOnly.
-fn effective_child_mode(
-  parent : @permission.PermissionMode,
-  kind : @permission.PermissionMode,
-) -> @permission.PermissionMode {
-  match parent {
-    @permission.Yolo =>
-      match kind {
-        @permission.ReadOnly => @permission.ReadOnly
-        _ => @permission.Yolo
-      }
-    _ => kind
-  }
-}
-
-///|
 priv struct CetasChildComposer {
   parent_manager : ModelManagerFace
   /// Live parent posture, read at each spawn so `/permission` switches
@@ -322,7 +280,7 @@ fn CetasChildComposer::resolve_child_mode(
   self : CetasChildComposer,
   kind_mode : @permission.PermissionMode,
 ) -> @permission.PermissionMode {
-  effective_child_mode((self.parent_mode)(), kind_mode)
+  @cetas_core.effective_child_mode((self.parent_mode)(), kind_mode)
 }
 
 ///|
@@ -454,6 +412,97 @@ async fn load_cetas_subagent_settings(
 }
 
 ///|
+/// The composed subagent surface: the model-facing `subagent` tool plus the
+/// bounded runner behind an inbound `peer_delegate`. Both share one child
+/// composition path, so a delegated task can never exceed the posture this
+/// host already grants to its own `subagent` children.
+priv struct CetasSubagentSurface {
+  extension : &@posoco.Extension
+  delegate : CetasPeerDelegate
+}
+
+///|
+/// Bounded, locally authorized delegation for an inbound `peer_delegate`.
+///
+/// One read-only child runs through the same composer the `subagent` tool
+/// uses, so the parent's permission posture, workspace anchor, approval
+/// source, and context loader still apply. The task never enters the target's
+/// main transcript and never waits on a human: a delegate that outlives its
+/// budget is cancelled with an explicit failure.
+pub struct CetasPeerDelegate {
+  composer : &@subagent.ChildComposer
+  slot : String
+  mut counter : Int32
+}
+
+///|
+/// Hard ceiling for one delegated summary handed back over the peer wire. The
+/// transport bound is 1 MiB; 16 KiB keeps a remote request from turning into
+/// an unbounded transcript copy.
+pub const PEER_DELEGATE_MAX_OUTPUT : Int32 = 16384
+
+///|
+fn peer_delegate_prompt() -> String {
+  "You are running one bounded task delegated by another Cetas session. " +
+  "Use read-only tools, do not modify the workspace, do not ask questions, " +
+  "and finish with a concise summary of findings and the files you read."
+}
+
+///|
+async fn CetasPeerDelegate::run(
+  self : CetasPeerDelegate,
+  task : String,
+  timeout_ms : Int32,
+) -> Result[String, String] noraise {
+  if task.trim().is_empty() {
+    return Err("delegated task must not be empty")
+  }
+  self.counter += 1
+  let session_id = "peer-delegate-" + self.counter.to_string()
+  let spec : @subagent.ChildSpec = {
+    task,
+    kind_name: "explore",
+    session_id,
+    resuming: false,
+    // The face itself is read-only: the kind prompt is advisory, the tool
+    // list and permission mode are the enforced boundary.
+    tools: Some(["read", "grep", "glob"]),
+    skills: None,
+    mode: @permission.PermissionMode::ReadOnly,
+    system_prompt: peer_delegate_prompt(),
+    slot: self.slot,
+    effort: None,
+    context_files: true,
+    observers: [],
+  }
+  let agent = self.composer.compose(spec) catch {
+    @subagent.ComposerError::Failed(reason) =>
+      return Err("delegate composition failed: " + reason)
+  }
+  let limited : Int32 = if timeout_ms <= 0 {
+    600000
+  } else if timeout_ms > 600000 {
+    600000
+  } else {
+    timeout_ms
+  }
+  let outcome : String? = @async.with_timeout_opt(limited, () => {
+    @cetas_core.run_prompt(agent, task, session_id)
+  }) catch {
+    error => return Err("delegate run failed: " + error.to_string())
+  }
+  match outcome {
+    Some(text) =>
+      if text.length() > PEER_DELEGATE_MAX_OUTPUT {
+        Ok(text[:PEER_DELEGATE_MAX_OUTPUT].to_owned() + "\n…(truncated)")
+      } else {
+        Ok(text)
+      }
+    None => Err("delegate exceeded its \{limited} ms budget")
+  }
+}
+
+///|
 async fn build_cetas_subagents(
   parent_manager~ : ModelManagerFace,
   parent_mode~ : () -> @permission.PermissionMode,
@@ -465,7 +514,7 @@ async fn build_cetas_subagents(
   cwd~ : String,
   home~ : String,
   host_group~ : @async.TaskGroup? = None,
-) -> &@posoco.Extension raise @posoco.CompositionError {
+) -> CetasSubagentSurface raise @posoco.CompositionError {
   let (config, settings_kinds) = load_cetas_subagent_settings(home~)
   // PStack kind presets precede the settings-carried kinds so the catalog
   // loader's last-writer-wins merge makes a same-named user kind (and any
@@ -499,11 +548,12 @@ async fn build_cetas_subagents(
     home~,
     host_group~,
   )
+  let parent_slot = parent_manager.manager_active_model_id()
   let tools = @subagent.SubagentTools::SubagentTools(
     catalog=load_cetas_subagent_catalog(home~, cwd~, extra=extra_kinds),
     config~,
     composer=composer as &@subagent.ChildComposer,
-    parent_slot=parent_manager.manager_active_model_id(),
+    parent_slot~,
     parent_effort=parent_manager.manager_active_effort(),
     parent_selection=Some(fn() {
       (
@@ -520,7 +570,14 @@ async fn build_cetas_subagents(
     // this opt-in belongs to the host's parent agent only.
     auto_wakeup=true,
   )
-  tools as &@posoco.Extension
+  {
+    extension: tools as &@posoco.Extension,
+    delegate: {
+      composer: composer as &@subagent.ChildComposer,
+      slot: parent_slot,
+      counter: 0,
+    },
+  }
 }
 
 ///|
@@ -543,23 +600,25 @@ impl @subagent.ChildComposer for CetasChildComposer with fn compose(
   let exts : Array[&@posoco.Extension] = [
     child_model,
     permission as &@posoco.Extension,
-    CetasChildIo::{ store: self.child_store, observers: spec.observers, }
-    as &@posoco.Extension,
+    @cetas_core.child_io_extension(
+      id="cetas_child_io",
+      store=self.child_store as &@posoco.SessionPort,
+      observers=spec.observers,
+    ),
   ]
 
   if spec.context_files {
-    let loader = @context.ContextLoader(self.context_fs, home=self.home)
-    let bundle = loader.load(self.cwd) catch {
-      _ => @context.ContextBundle::empty()
-    }
-    let contributor = @context.ContextPromptContributor(bundle~, ns="cetas")
     exts.push(
-      @cetas_core.Cetas::Cetas(
-        context_contributor=Some(
-          contributor as &@posoco.SystemPromptContributor,
-        ),
-      )
-      as &@posoco.Extension,
+      @cetas_core.child_context_extension(
+        self.context_fs,
+        home=self.home,
+        cwd=self.cwd,
+      ) catch {
+        error =>
+          raise @subagent.ComposerError::Failed(
+            "child context composition failed: " + error.to_string(),
+          )
+      },
     )
   }
 

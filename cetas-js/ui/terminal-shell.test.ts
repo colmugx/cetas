@@ -167,6 +167,10 @@ describe("matchLocalSlash", () => {
     expect(matchLocalSlash("/skills")?.id).toBe("skills");
   });
 
+  test("/peer is local: releasing held mail never rides a model-callable command", () => {
+    expect(matchLocalSlash("/peer")?.id).toBe("peer");
+  });
+
   test("/name is unknown locally and falls through to the extension fallback", () => {
     expect(matchLocalSlash("/name")).toBeUndefined();
   });

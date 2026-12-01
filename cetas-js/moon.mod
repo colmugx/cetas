@@ -25,6 +25,7 @@ preferred_target = "js"
 supported_targets = "js"
 
 import {
+  "colmugx/posoco-ext-peer@0.1.0",
   "colmugx/posoco@0.27.0",
   "colmugx/posoco-ext-bunraku@0.2.0",
   "colmugx/cetas-core@0.2.0",

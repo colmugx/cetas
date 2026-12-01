@@ -1260,6 +1260,13 @@ pub struct CetasJsAgent {
   /// parked scope body (see `run_agent_group_session`) through it after
   /// `agent.shutdown()` has completed; scope exit ends the Agent lifetime.
   serve_close : @aqueue.Queue[Unit]
+  /// M7 peer surface. `None` unless the TS host installed peer callbacks
+  /// before composition, so ACP/Web/Run/Memoh never compose it.
+  peer_host : JsPeerHost?
+  /// Bounded read-only runner behind an inbound `peer_delegate`. Composed
+  /// with the subagent surface; the TS host advertises `peer.delegate` only
+  /// when it opts into delegation.
+  peer_delegate : CetasPeerDelegate?
 }
 
 ///|
@@ -2044,7 +2051,15 @@ pub fn cetas_js_runtime_create_agent(
               home=runtime.config.home,
               host_group=Some(group),
             )
-            exts.push(subagents)
+            exts.push(subagents.extension)
+            let peer_host = match js_peer_callbacks.val {
+              Some(callbacks) => {
+                let host = JsPeerHost::new(callbacks)
+                exts.push(host as &@posoco.Extension)
+                Some(host)
+              }
+              None => None
+            }
 
             // Non-blocking asks (`notify_user`): the host owns display and
             // answer routing, so the extension is built here — its
@@ -2254,6 +2269,8 @@ pub fn cetas_js_runtime_create_agent(
               profile_session_id: "",
               model_restored_for: None,
               serve_close: close,
+              peer_host,
+              peer_delegate: Some(subagents.delegate),
             }
           },
           serve=async fn(handle) {
@@ -2780,6 +2797,77 @@ pub fn cetas_js_resume_turn(
 #export_name("cetas_js_cancel_pending_ratelimit")
 pub fn cetas_js_cancel_pending_ratelimit(handle : CetasJsAgent) -> Unit {
   handle.ratelimit.cancel_pending()
+}
+
+///|
+/// Give the Agent's own scheduler one round on the JS target.
+///
+/// The js target runs no background scheduler (the same fact `pi_wait_string`
+/// above depends on): a coroutine woken by a `Cond` broadcast is only marked
+/// ready, and nothing runs it until some MoonBit async operation reschedules
+/// the loop. A host callback that admits core work has to ask for that round
+/// itself, or the work waits for unrelated async traffic to tick the loop.
+/// `Promise::from_async` reschedules the loop when it is created, which is
+/// exactly the round this needs; its result is discarded.
+fn js_host_scheduling_round() -> Unit {
+  ignore(@js_async.Promise::from_async() <| () => { () })
+}
+
+///|
+/// Hand one accepted inbound peer envelope to the session's WakeupPort. The
+/// Agent's pump runs the turn; this entry point never interrupts a running
+/// tool and never mutates the transcript directly.
+///
+/// Admission only marks the pump coroutine ready, so an accepted envelope also
+/// asks for a scheduling round right here: nothing else would run the pump of
+/// an idle session on the js target, and the sender would time out with its
+/// ticket still pending. The transport keeps its synchronous admission verdict.
+#export_name("cetas_js_peer_deliver")
+pub fn cetas_js_peer_deliver(
+  handle : CetasJsAgent,
+  session : String,
+  tag : String,
+  envelope : String,
+) -> Bool {
+  let admitted = match handle.peer_host {
+    Some(host) => host.deliver(session, tag, envelope)
+    None => false
+  }
+  if admitted {
+    js_host_scheduling_round()
+  }
+  admitted
+}
+
+///|
+/// Run one bounded, read-only inbound `peer_delegate` task through this
+/// session's child composer and resolve the summary envelope
+/// (`{"ok":true,"text":…}` or `{"ok":false,"error":…}`). The task runs in its
+/// own child session: it never enters the main transcript, never approves
+/// anything, and is cancelled when the deadline expires.
+#export_name("cetas_js_peer_delegate")
+pub fn cetas_js_peer_delegate(
+  handle : CetasJsAgent,
+  task : String,
+  timeout_ms : Int32,
+) -> @js_async.Promise[String] {
+  @js_async.Promise::from_async() <| () => {
+    let (ok, text) = match handle.peer_delegate {
+      Some(delegate) =>
+        match delegate.run(task, timeout_ms) {
+          Ok(summary) => (true, summary)
+          Err(reason) => (false, reason)
+        }
+      None => (false, "peer delegation is not composed for this session")
+    }
+    let fields : Map[String, Json] = Map::from_array([("ok", Json::boolean(ok))])
+    if ok {
+      fields["text"] = Json::string(text)
+    } else {
+      fields["error"] = Json::string(text)
+    }
+    Json::object(fields).stringify()
+  }
 }
 
 ///|

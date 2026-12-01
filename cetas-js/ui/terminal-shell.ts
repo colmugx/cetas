@@ -2201,6 +2201,7 @@ export class TerminalShell {
     quota: (args) => this.openQuotaOverlay(args),
     status: (rawArgs) => this.runStatusCommand(rawArgs),
     pi: (rawArgs) => this.runPiCommand(rawArgs),
+    peer: (rawArgs) => this.runPeerCommand(rawArgs),
     board: (rawArgs) => this.runBoardEntrance(rawArgs),
     "board.stop": () => this.runBoardStop(),
   };
@@ -2282,6 +2283,63 @@ export class TerminalShell {
       this.addTranscriptChild(systemNotice("All local Board servers stopped."));
     } catch (error: unknown) {
       this.addTranscriptChild(errorNotice("/board.stop: " + errorMessage(error)));
+    }
+  }
+
+  /**
+   * /peer — held cross-session mail that only the local human may release.
+   *
+   * The model's `peer_*` tools have no release operation, so this local
+   * command is the only path from the hold queue into the session.
+   */
+  private async runPeerCommand(rawArgs: string): Promise<void> {
+    const [action = "", messageId = ""] = rawArgs.trim().split(/\s+/, 2);
+    try {
+      const app = this.requireApp();
+      if (action === "" || action === "list") {
+        const held = await app.heldPeerMail();
+        if (held.length === 0) {
+          this.addTranscriptChild(systemNotice("No peer mail is held."));
+          return;
+        }
+        const lines = held.map((entry) => {
+          const preview = entry.text.replace(/\s+/g, " ").trim();
+          return `${entry.messageId} · ${entry.fromName} (${entry.fromSurface})` +
+            ` · ${new Date(entry.heldAtMs).toISOString()} · ${entry.reason}\n  ${preview}`;
+        });
+        this.addTranscriptChild(systemNotice(
+          `${held.length} peer message(s) held for release:\n${lines.join("\n")}\n` +
+          "Release one with /peer release <id>, or drop it with /peer discard <id>.",
+        ));
+        return;
+      }
+      if (messageId === "" || (action !== "release" && action !== "discard")) {
+        this.addTranscriptChild(systemNotice("Usage: /peer [list] | /peer release <id> | /peer discard <id>"));
+        return;
+      }
+      this.commandLock.acquire(`peer ${action}`);
+      try {
+        const acted = action === "release"
+          ? await app.releasePeerHeld(messageId)
+          : await app.discardPeerHeld(messageId);
+        if (!acted) {
+          this.addTranscriptChild(errorNotice(
+            action === "release"
+              ? `No held peer message ${messageId} was released; it is gone or the session refused it.`
+              : `No held peer message ${messageId} was discarded.`,
+          ));
+          return;
+        }
+        this.addTranscriptChild(systemNotice(
+          action === "release"
+            ? `Released peer message ${messageId} into this session.`
+            : `Discarded held peer message ${messageId}.`,
+        ));
+      } finally {
+        this.commandLock.release();
+      }
+    } catch (error: unknown) {
+      this.addTranscriptChild(errorNotice(`/peer: ${errorMessage(error)}`));
     }
   }
 
@@ -3584,6 +3642,7 @@ const LOCAL_SLASH_ROUTES: readonly SlashRoute[] = [
   { id: "skills", description: "Browse discovered agent skills by scope" },
   { id: "update", description: "Check for updates and install" },
   { id: "pi", description: "Manage pi packages (install/remove/list)" },
+  { id: "peer", description: "Review and release held peer mail" },
   { id: "board", description: "Open the live localhost Kanban dashboard" },
   { id: "board.stop", description: "Stop all local Board servers" },
   { id: "login", description: "Authenticate with a provider or configure Magpie Gateway" },

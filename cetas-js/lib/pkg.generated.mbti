@@ -12,6 +12,7 @@ import {
   "colmugx/posoco-ext-plan",
   "colmugx/posoco-ext-ratelimit",
   "colmugx/posoco-ext-skills",
+  "colmugx/posoco-ext-subagent",
   "colmugx/posoco-ext-workspace",
   "colmugx/posoco-kit-provider",
   "colmugx/posoco/error",
@@ -28,6 +29,8 @@ import {
 }
 
 // Values
+pub const PEER_DELEGATE_MAX_OUTPUT : Int32 = 16384
+
 pub fn cetas_js_abort_turn(CetasJsAgent) -> String
 
 pub fn cetas_js_active_model_supports_images(CetasJsAgent) -> String
@@ -53,6 +56,10 @@ pub fn cetas_js_list_commands(CetasJsAgent) -> String
 pub fn cetas_js_list_workspace_files(CetasJsConfig) -> @js_async.Promise[FixedArray[String]]
 
 pub fn cetas_js_login_provider(CetasJsConfig, String, JsCallback, JsUiRequestCallback, JsCancelCheck, String) -> @js_async.Promise[String]
+
+pub fn cetas_js_peer_delegate(CetasJsAgent, String, Int32) -> @js_async.Promise[String]
+
+pub fn cetas_js_peer_deliver(CetasJsAgent, String, String, String) -> Bool
 
 pub fn cetas_js_pi_catalog_json(CetasJsRuntime) -> String
 
@@ -91,6 +98,8 @@ pub fn cetas_js_session_titles(String) -> @js_async.Promise[String]
 pub fn cetas_js_sessions_dir(String, String) -> String
 
 pub fn cetas_js_set_active_session(CetasJsAgent, String) -> Unit
+
+pub fn cetas_js_set_peer_callbacks(JsPeerHostCallbacks) -> Unit
 
 pub fn cetas_js_shutdown(CetasJsAgent) -> @js_async.Promise[Unit]
 
@@ -155,6 +164,8 @@ pub struct CetasJsAgent {
   mut profile_session_id : String
   mut model_restored_for : String?
   serve_close : @aqueue.Queue[Unit]
+  peer_host : JsPeerHost?
+  peer_delegate : CetasPeerDelegate?
 }
 
 pub(all) struct CetasJsConfig {
@@ -180,6 +191,12 @@ pub(all) struct CetasJsRuntime {
   mut magpie_previous_credential : @ext-oauth.ProviderCredential?
 }
 pub fn CetasJsRuntime::CetasJsRuntime(CetasJsConfig) -> Self
+
+pub struct CetasPeerDelegate {
+  composer : &@posoco-ext-subagent.ChildComposer
+  slot : String
+  mut counter : Int32
+}
 
 pub struct CetasPtcMode {
   events : @events.Events?
@@ -241,6 +258,20 @@ type JsMcpAuthInteraction
 pub fn JsMcpAuthInteraction::is_cancelled(Self) -> Bool
 pub fn JsMcpAuthInteraction::notify(Self, @ext-oauth.AuthMessage) -> Unit
 pub impl @ext-oauth.AuthInteraction for JsMcpAuthInteraction
+
+pub struct JsPeerHost {
+  callbacks : JsPeerHostCallbacks
+  mut wakeup : @port.WakeupPort?
+  defs : Array[@kernel.ToolDef]
+}
+pub fn JsPeerHost::deliver(Self, String, String, String) -> Bool
+pub fn JsPeerHost::new(JsPeerHostCallbacks) -> Self
+pub impl @port.Extension for JsPeerHost
+pub impl @port.Lifecycle for JsPeerHost
+pub impl @port.ToolProvider for JsPeerHost
+
+#external
+pub type JsPeerHostCallbacks
 
 pub(all) struct JsUiPort {
   render_callback : JsUiRenderCallback

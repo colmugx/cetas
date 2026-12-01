@@ -129,7 +129,7 @@ async test "cetas-js owns the subagent tool at the host boundary" {
     default_slot_id="test/a",
   )
   let fs = @workspace.JsWorkspaceFs()
-  let ext = build_cetas_subagents(
+  let surface = build_cetas_subagents(
     parent_manager=Providers(router),
     parent_mode=fn() { @permission.ReadOnly },
     context_fs=fs,
@@ -138,7 +138,7 @@ async test "cetas-js owns the subagent tool at the host boundary" {
     home=".",
   )
   let names : Array[String] = []
-  for provider in ext.manifest().tools {
+  for provider in surface.extension.manifest().tools {
     for def in provider.list_tools() {
       names.push(def.name.to_string())
     }
@@ -276,4 +276,39 @@ async test "child checkpoints append messages and persist metadata together" {
     assert_eq(updated.messages, [first, second])
     assert_eq(updated.metadata.get("ticket"), None)
   }
+}
+
+///|
+async test "peer delegate runs a read-only child and bounds the summary" {
+  let builder = StringBuilder()
+  for _ in 0..<4100 {
+    builder.write_string("0123456789")
+  }
+  let long_summary = builder.to_string()
+  assert_true(long_summary.length() > PEER_DELEGATE_MAX_OUTPUT)
+  let model = @tk.ScriptedModel([
+    @tk.ScriptedModelStep::Respond(@tk.tk_stop_response(long_summary)),
+  ])
+  let router = @llm.RouterModelPort(
+    slots=[subagent_test_slot("test/a", model as &@posoco.ModelPort)],
+    default_slot_id="test/a",
+  )
+  let delegate = CetasPeerDelegate::{
+    composer: subagent_test_composer(router) as &@subagent.ChildComposer,
+    slot: "test/a",
+    counter: 0,
+  }
+  let result = delegate.run("summarize the workspace", 5000)
+  match result {
+    Ok(text) => {
+      assert_true(text.has_suffix("…(truncated)"))
+      assert_true(text.length() <= PEER_DELEGATE_MAX_OUTPUT + 32)
+    }
+    Err(reason) => fail("peer delegate failed: " + reason)
+  }
+  assert_eq(model.received_tools.length(), 1)
+  let names = model.received_tools[0].map(fn(def) { def.name.to_string() })
+  assert_eq(names, ["read", "grep", "glob"])
+  assert_false(names.contains("write"))
+  assert_false(names.contains("bash"))
 }

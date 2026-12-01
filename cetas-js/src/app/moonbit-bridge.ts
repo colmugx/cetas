@@ -3,6 +3,18 @@ import { join } from "node:path";
 import { scanAndLoadPiPackages, type PiPackagesSummary } from "./pi-packages.ts";
 import { decodeAgentRunTurnResult, AgentBusyError } from "./agent-busy.ts";
 import { answerResponseJson, type QuestionAnswerResponse } from "../controllers/question-answer.ts";
+import {
+  PeerRuntime,
+  defaultPolicy,
+  jsCetasHome,
+  jsPeerDelegateEnabled,
+  jsPeerEnabled,
+  jsPeerInbound,
+  newId,
+  peerDir,
+  type DelegateBudget,
+  type HeldMail,
+} from "./peer/runtime.ts";
 import type { AgentRunTurnResultWire } from "./agent-busy.ts";
 import type {
   AgentCallbacks,
@@ -26,6 +38,13 @@ const questionExports = moonbit as unknown as {
     questionId: string,
     responseJson: string,
   ): string;
+};
+
+/** M7 peer surface (see lib/peer_host.mbt). */
+const peerExports = moonbit as unknown as {
+  cetas_js_set_peer_callbacks(callbacks: { request(json: string): Promise<string> }): void;
+  cetas_js_peer_deliver(agent: moonbit.CetasJsAgent, session: string, tag: string, envelope: string): boolean;
+  cetas_js_peer_delegate(agent: moonbit.CetasJsAgent, task: string, timeoutMs: number): Promise<string>;
 };
 
 /** Eager session-model restore export (see lib/session_model_restore.mbt). */
@@ -61,6 +80,12 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
   private readonly loadedPiEntries = new Set<string>();
   private toolCatalogValue: Readonly<Record<string, string>> = {};
   private piPackagesValue: PiPackagesSummary | undefined;
+  private agentValue?: moonbit.CetasJsAgent;
+  private peerRuntime?: PeerRuntime;
+  private peerSession?: string;
+  private peerStarting?: Promise<void>;
+  private peerCwd = process.cwd();
+  private peerPermission = "workspace_write";
 
   constructor(config: CetasHostConfig) {
     this.configValue = new moonbit.CetasJsConfig(
@@ -162,13 +187,28 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
   ): Promise<unknown> {
     // Pi tools must exist before composition so the agent's catalog sees them.
     await this.loadPiPackages(config.home);
+    this.peerCwd = config.cwd;
+    this.peerPermission = config.permissionMode ?? "workspace_write";
+    // M7 is opt-in and installed before composition: a host that never calls
+    // this composes no peer tool surface at all.
+    if (jsPeerEnabled()) {
+      peerExports.cetas_js_set_peer_callbacks({
+        request: (json: string) => this.handlePeerRequest(json),
+      });
+    }
     const agent = await moonbit.cetas_js_runtime_create_agent(
       this.runtimeValue,
-      callbacks.observerCallback,
+      (eventJson: string) => {
+        // Presence first: a peer's one-shot idle subscription resolves against
+        // this host's own turn boundaries, never against a guess.
+        this.notePeerActivity(eventJson);
+        callbacks.observerCallback(eventJson);
+      },
       callbacks.renderCallback,
       callbacks.requestCallback,
       () => cancellation?.isCancelled() ?? false,
     );
+    this.agentValue = agent as moonbit.CetasJsAgent;
     this.toolCatalogValue = snapshotToolCatalog(agent);
     return agent;
   }
@@ -256,12 +296,211 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
   }
 
   /**
+   * Report this session's activity to the peer runtime at every turn boundary.
+   *
+   * The published `busy` field and any waiting idle subscription both read this
+   * same report, so an M7 notice can only ever say what this host actually
+   * observed. Events that are not turn boundaries are ignored, and a malformed
+   * event costs one presence update, never the observer callback.
+   */
+  private notePeerActivity(eventJson: string): void {
+    const runtime = this.peerRuntime;
+    if (!runtime) return;
+    let type: unknown;
+    try {
+      type = (JSON.parse(eventJson) as { type?: unknown }).type;
+    } catch {
+      return;
+    }
+    if (type === "turn_started") {
+      void runtime.setBusy(true).catch(() => undefined);
+    } else if (type === "turn_completed" || type === "turn_failed" || type === "turn_cancelled") {
+      void runtime.setBusy(false).catch(() => undefined);
+    }
+  }
+
+  /**
    * Bind the core Wakeup admission window (the host's active session).
    * Synchronous: `undefined` clears, and an empty string never crosses the
    * FFI — the MoonBit export follows the bridge's empty-string convention.
    */
+  private ensurePeer(sessionId: string): void {
+    if (!jsPeerEnabled() || sessionId === "" || !this.agentValue) return;
+    if (this.peerSession === sessionId) return;
+    const previous = this.peerRuntime;
+    this.peerRuntime = undefined;
+    this.peerSession = sessionId;
+    const agent = this.agentValue;
+    const delegate = jsPeerDelegateEnabled();
+    const start = async (): Promise<void> => {
+      if (previous) await previous.close();
+      try {
+        const runtime = await PeerRuntime.start({
+          dir: peerDir(jsCetasHome()),
+          sessionId,
+          cwd: this.peerCwd,
+          model: "",
+          permissionMode: this.peerPermission,
+          surface: "cetas-js",
+          policy: { ...defaultPolicy(), inbound: jsPeerInbound(), delegate },
+          deliver: (message, envelope) => {
+            const tag = `peer-${message.correlation_id || message.message_id}`;
+            return peerExports.cetas_js_peer_deliver(agent, sessionId, tag, envelope);
+          },
+          delegate: delegate
+            ? (message, budget) => this.runPeerDelegate(agent, message.text, budget)
+            : undefined,
+        });
+        // A session switch that landed while this endpoint was binding owns
+        // the identity; never install a stale runtime.
+        if (this.peerSession !== sessionId) {
+          await runtime.close();
+          return;
+        }
+        this.peerRuntime = runtime;
+      } catch (error) {
+        // A peer endpoint failure must not break the terminal session.
+        if (this.peerSession === sessionId) this.peerRuntime = undefined;
+        console.error(`cetas peer: ${String(error)}`);
+      }
+    };
+    this.peerStarting = (this.peerStarting ?? Promise.resolve()).then(start, start);
+  }
+
+  /**
+   * Run one inbound delegated task through the composed read-only child
+   * composer. The MoonBit envelope carries either the bounded summary or an
+   * explicit failure; the runtime turns a rejection into a correlated error
+   * reply, so a failed delegate never looks like a successful empty answer.
+   */
+  private async runPeerDelegate(
+    agent: moonbit.CetasJsAgent,
+    task: string,
+    budget: DelegateBudget,
+  ): Promise<string> {
+    const raw = await peerExports.cetas_js_peer_delegate(agent, task, budget.timeoutMs);
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw new Error("peer delegate returned non-JSON");
+    }
+    if (!isRecord(value)) throw new Error("peer delegate returned a non-object result");
+    if (value.ok !== true) {
+      throw new Error(
+        typeof value.error === "string" && value.error !== ""
+          ? value.error
+          : "peer delegation failed",
+      );
+    }
+    return typeof value.text === "string" ? value.text : "";
+  }
+
+  private async handlePeerRequest(json: string): Promise<string> {
+    const fail = (content: string): string => JSON.stringify({ ok: false, content });
+    if (this.peerStarting) await this.peerStarting;
+    const runtime = this.peerRuntime;
+    if (!runtime) return fail("peer transport is not enabled for this session");
+    let request: {
+      op?: string;
+      session_id?: string;
+      text?: string;
+      task?: string;
+      timeout_ms?: number;
+      correlation_id?: string;
+      notify_when_idle?: boolean;
+    };
+    try {
+      request = JSON.parse(json);
+    } catch {
+      return fail("peer request is malformed");
+    }
+    try {
+      switch (request.op) {
+        case "list": {
+          const peers = await runtime.list();
+          const lines = peers.map((p) => `${p.session_id} (${p.name}, ${p.surface})${p.busy ? " [busy]" : ""}`);
+          return JSON.stringify({
+            ok: true,
+            content: lines.length > 0 ? lines.join("\n") : "no other live Cetas sessions",
+            details: {
+              self: runtime.descriptor.session_id,
+              peers: peers.map((p) => ({
+                session_id: p.session_id, name: p.name, surface: p.surface,
+                cwd: p.cwd, model: p.model, busy: p.busy, capabilities: p.capabilities,
+              })),
+            },
+          });
+        }
+        case "inspect": {
+          const peer = await runtime.inspect(request.session_id ?? "");
+          return JSON.stringify({ ok: true, content: JSON.stringify(peer), details: { peer } });
+        }
+        case "send": {
+          const peer = await runtime.inspect(request.session_id ?? "");
+          // A subscription is only meaningful for a target that honours it, so
+          // a host without the capability gets plain mail and no false promise.
+          if (request.notify_when_idle === true && peer.capabilities.includes("notify_when_idle")) {
+            const outcome = await runtime.subscribe(
+              peer,
+              newId("msg"),
+              newId("corr"),
+              request.text ?? "",
+              request.timeout_ms && request.timeout_ms > 0 ? request.timeout_ms : 120_000,
+            );
+            const ok = outcome.status === "accepted";
+            const details: Record<string, unknown> = { status: outcome.status, notified: outcome.notice !== undefined };
+            let content = `${outcome.status}: ${outcome.detail || "message admitted"}`;
+            if (outcome.notice) {
+              details.correlation_id = outcome.notice.correlation_id;
+              details.idle_at_ms = outcome.notice.idle_at_ms;
+              content += `; the target reported idle at ${outcome.notice.idle_at_ms}`;
+            } else if (ok) {
+              content += "; no idle notice arrived before the deadline";
+            }
+            return JSON.stringify({ ok, content, details });
+          }
+          const ack = await runtime.send(peer, newId("msg"), request.text ?? "");
+          const ok = ack.status === "accepted" || ack.status === "held";
+          return JSON.stringify({ ok, content: `${ack.status}: ${ack.detail}`, details: { status: ack.status } });
+        }
+        case "ask": {
+          const peer = await runtime.inspect(request.session_id ?? "");
+          const reply = await runtime.ask(peer, newId("corr"), request.text ?? "", request.timeout_ms ?? 120000);
+          return JSON.stringify({ ok: reply.ok, content: reply.text, details: { correlation_id: reply.correlation_id, code: reply.code } });
+        }
+        case "delegate": {
+          const peer = await runtime.inspect(request.session_id ?? "");
+          const reply = await runtime.delegate(
+            peer,
+            newId("corr"),
+            request.task ?? request.text ?? "",
+            request.timeout_ms ?? 120000,
+          );
+          return JSON.stringify({
+            ok: reply.ok,
+            content: reply.text,
+            details: { correlation_id: reply.correlation_id, code: reply.code },
+          });
+        }
+        case "reply": {
+          const correlation = request.correlation_id ?? "";
+          if (!runtime.reply(correlation, request.text ?? "")) {
+            return fail(`no pending inbound correlation ${correlation}`);
+          }
+          return JSON.stringify({ ok: true, content: "reply delivered" });
+        }
+        default:
+          return fail(`unknown peer operation: ${request.op ?? ""}`);
+      }
+    } catch (error) {
+      return fail(String(error));
+    }
+  }
+
   setActiveSession(agent: unknown, sessionId?: string): void {
     moonbit.cetas_js_set_active_session(agent as moonbit.CetasJsAgent, sessionId ?? "");
+    this.ensurePeer(sessionId ?? "");
   }
 
   /**
@@ -367,12 +606,41 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
     return verdict.ok === true;
   }
 
-  shutdown(agent: unknown): Promise<void> {
+  async shutdown(agent: unknown): Promise<void> {
+    this.peerSession = undefined;
+    if (this.peerStarting) await this.peerStarting;
+    const runtime = this.peerRuntime;
+    this.peerRuntime = undefined;
+    if (runtime) await runtime.close();
     return moonbit.cetas_js_shutdown(agent as moonbit.CetasJsAgent);
   }
 
   listCommands(agent: unknown): readonly CommandDescriptor[] {
     return parseCommandList(moonbit.cetas_js_list_commands(agent as moonbit.CetasJsAgent));
+  }
+
+  /**
+   * Held peer mail awaiting an explicit local release.
+   *
+   * Human-facing only. Deliberately *not* an operation of `handlePeerRequest`:
+   * that method is the model's `peer_*` tool channel, and a model must never be
+   * able to release (or even list) its own inbound mail.
+   */
+  async peerHeldMail(): Promise<readonly HeldMail[]> {
+    if (this.peerStarting) await this.peerStarting;
+    return this.peerRuntime?.heldMail() ?? [];
+  }
+
+  /** Explicit local release of one held message. Human-only entry point. */
+  async releasePeerHeld(messageId: string): Promise<boolean> {
+    if (this.peerStarting) await this.peerStarting;
+    return this.peerRuntime?.releaseHeld(messageId) ?? false;
+  }
+
+  /** Explicit local discard of one held message. Human-only entry point. */
+  async discardPeerHeld(messageId: string): Promise<boolean> {
+    if (this.peerStarting) await this.peerStarting;
+    return this.peerRuntime?.discardHeld(messageId) ?? false;
   }
 
   invokeCommand(agent: unknown, id: string, argsJson: string): Promise<string> {

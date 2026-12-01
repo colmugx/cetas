@@ -19,6 +19,7 @@ import {
   type UserInputSubmission,
 } from "./types.ts";
 import type { PiPackagesSummary } from "./pi-packages.ts";
+import type { HeldMail } from "./peer/runtime.ts";
 import type { CompactSessionOutcome } from "./moonbit-bridge.ts";
 import {
   OperationCoordinator,
@@ -1738,6 +1739,39 @@ export class CetasApplication<AgentHandle = unknown> {
       );
     }
     return files.filter((entry) => typeof entry === "string");
+  }
+
+  /**
+   * Held peer mail parked for an explicit local release (M7).
+   *
+   * The local human reads this list and then releases or discards one entry.
+   * It is intentionally *not* part of the model's `peer_*` tool channel: no
+   * prompt, peer frame, or delegated task can approve its own inbound mail.
+   * Unavailable bridges (ACP, Web, Run, Memoh, tests) degrade to an empty list.
+   */
+  async heldPeerMail(): Promise<readonly HeldMail[]> {
+    if (this.state === "shutting_down") return [];
+    if (this.options.bridge.peerHeldMail === undefined) return [];
+    return await this.options.bridge.peerHeldMail();
+  }
+
+  /**
+   * Release one held peer message into the session. Human-only: the message
+   * then enters through the Agent's WakeupPort like any accepted mail.
+   * Resolves false when the id is not held anymore or the session could not
+   * admit it (the message stays queued).
+   */
+  async releasePeerHeld(messageId: string): Promise<boolean> {
+    if (this.state === "shutting_down") return false;
+    if (this.options.bridge.releasePeerHeld === undefined) return false;
+    return await this.options.bridge.releasePeerHeld(messageId);
+  }
+
+  /** Drop one held peer message without delivering it. Human-only. */
+  async discardPeerHeld(messageId: string): Promise<boolean> {
+    if (this.state === "shutting_down") return false;
+    if (this.options.bridge.discardPeerHeld === undefined) return false;
+    return await this.options.bridge.discardPeerHeld(messageId);
   }
 
   /**

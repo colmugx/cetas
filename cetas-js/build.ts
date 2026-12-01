@@ -80,6 +80,7 @@ const MOONBIT_DTS = {
     JsUiRenderCallback: "(eventJson: string) => void",
     JsUiRequestCallback: "(requestJson: string) => Promise<string>",
     JsCancelCheck: "() => boolean",
+    JsPeerHostCallbacks: "{ request(json: string): Promise<string> }",
   },
 };
 
