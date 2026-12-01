@@ -1,48 +1,26 @@
-# Cetas composition roster
+# Cetas composition
 
-`recipes.csv` documents the historical public capability roster; executable
-public composition is now checked in as `recipe.mbt` in each host.
+## Authority and ownership
 
-## Ownership
+Public composition is defined by the checked-in `recipe.mbt` files and their corresponding `moon.pkg` and `moon.mod` declarations. The CSV in this directory is a historical inventory, not a source for public builds.
 
-- **cetas-core** owns Cetas product semantics: identity, session/agent
-  lifecycle, prompts, routing, policy and product ordering.
-- **hosts** (`cetas-run`, `cetas-acp`, `cetas-js`) are composition roots.
-  They bind concrete extensions and platform/protocol adapters.
-- **this roster** is the single human-edited inventory from which host
-  dependency/import/constructor projections are generated.
-- **the generator is infrastructure only**: it binds logical capabilities to
-  concrete packages/constructors. Product behavior and capability policy stay
-  in `cetas-core` and are consumed by generated host code.
+- `cetas-core` owns Cetas product semantics: identity, session/agent lifecycle, prompts, routing, policy and product ordering.
+- The composition roots in `cetas-run/lib`, `cetas-acp/lib`, `cetas-js/lib` and `cetas-console/console` bind concrete extensions and host adapters. Go and Web use Console composition.
+- `recipes.csv` retains historical vocabulary and migration context. Do not update it as a second live capability matrix.
 
-## Vocabulary
+## Historical vocabulary
 
-- `section=general`: a standard Cetas capability shared by every host.
-- `section=special`: a capability or adapter specific to one host/flavor.
-- `scope=base`: stable infrastructure already owned by the application
-  layer; listed for inventory only.
-- `scope=core`: a concrete capability constructed by the generated host
-  recipe.
-- `scope=host`: a host integration constructed by handwritten host code but
-  retained in the roster/dependency projection.
-
-`runtime_key` lets several concrete packages represent one product
-capability. For example Bash and PowerShell both project to the logical
-`shell` capability; platform binding selects the concrete implementation.
+- `section=general` / `section=special`: shared or host-specific capability.
+- `scope=base` / `scope=core` / `scope=host`: infrastructure, recipe-constructed capability or host integration in the historical inventory.
+- `runtime_key`: logical capability identifier; for example Bash and PowerShell both implement `shell`.
 
 ## Developer workflow
 
-Public hosts compile their checked-in `recipe.mbt` directly:
+Change the relevant checked-in recipe and its explicit dependencies together. From the repository root:
 
 ```sh
 moon update
 moon check --deny-warn
 ```
 
-The Python generator is retained temporarily for historical/private migration,
-but must not be run in the public build: it creates duplicate recipe sources.
-Private flavors require a separate composition-root migration.
-
-Do not add dependency fallbacks for missing modules. A selected capability
-whose module/target is unavailable is intentionally a Moon build-plan or
-compile error.
+Do not generate duplicate public recipes or introduce dependency fallbacks. A selected capability whose module or target is unavailable must fail the build. Historical/private migration tooling is outside the public build contract; verify its actual consumers before removing historical files.
