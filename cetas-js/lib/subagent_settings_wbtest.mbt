@@ -8,7 +8,7 @@ async test "subagent first use accepts missing settings without creating files" 
     if stage == 1 {
       fs.mkdir(home + "/.cetas", recursive=true)
     }
-    let (config, kinds) = load_cetas_subagent_settings(home~)
+    let (config, kinds) = @cetas_core.load_cetas_subagent_settings(fs, home~)
     assert_eq(config, @subagent_kit.SubagentConfig::defaults())
     assert_eq(kinds.length(), 0)
     assert_false(fs.exists(home + "/.cetas/settings.json"))
@@ -16,7 +16,7 @@ async test "subagent first use accepts missing settings without creating files" 
   }
   let path = "\{home}/.cetas/settings.json"
   fs.write_file(path, "{\"providers\": {}, \"model\": \"zai/glm\"}")
-  let (defaults, no_kinds) = load_cetas_subagent_settings(home~)
+  let (defaults, no_kinds) = @cetas_core.load_cetas_subagent_settings(fs, home~)
   assert_eq(defaults, @subagent_kit.SubagentConfig::defaults())
   assert_true(no_kinds.is_empty())
   fs.write_file(
@@ -28,7 +28,7 @@ async test "subagent first use accepts missing settings without creating files" 
       #|            "model": "test/fast", "effort": "high"}]}}
     ),
   )
-  let (config, kinds) = load_cetas_subagent_settings(home~)
+  let (config, kinds) = @cetas_core.load_cetas_subagent_settings(fs, home~)
   @debug.assert_eq(config.default_model, Some("test/local"))
   @debug.assert_eq(config.default_effort, Some("low"))
   guard kinds is [kind] else { fail("the configured kind is missing") }
@@ -47,7 +47,7 @@ async test "subagent settings loader rejects present empty malformed and unreada
   defer @async.protect_from_cancel(() => fs.remove(home))
   for text in ["", "{broken"] {
     fs.write_file(path, text)
-    try load_cetas_subagent_settings(home~) catch {
+    try @cetas_core.load_cetas_subagent_settings(fs, home~) catch {
       error => assert_true(error.to_string().contains("is not valid JSON"))
     } noraise {
       _ => fail("expected present invalid settings to fail")
@@ -56,7 +56,7 @@ async test "subagent settings loader rejects present empty malformed and unreada
   }
   let invalid_kind = "{\"subagent\": {\"kinds\": [{\"name\": \"x\"}]}}"
   fs.write_file(path, invalid_kind)
-  try load_cetas_subagent_settings(home~) catch {
+  try @cetas_core.load_cetas_subagent_settings(fs, home~) catch {
     error => assert_true(error.to_string().contains("settings.subagent.kinds"))
   } noraise {
     _ => fail("expected a malformed kind to fail at startup")
@@ -64,7 +64,7 @@ async test "subagent settings loader rejects present empty malformed and unreada
   @debug.assert_eq(fs.read_file(path), invalid_kind)
   fs.remove(path)
   fs.mkdir(path, recursive=true)
-  try load_cetas_subagent_settings(home~) catch {
+  try @cetas_core.load_cetas_subagent_settings(fs, home~) catch {
     error => assert_true(error.to_string().contains("read failed"))
   } noraise {
     _ => fail("expected unreadable settings to fail")

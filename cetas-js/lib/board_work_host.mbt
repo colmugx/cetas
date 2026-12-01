@@ -9,7 +9,7 @@ priv struct BoardWorkHost {
   questions : @work.TicketQuestions
   runs : @work.WorkRunStore
   progress : @work.WorkProgressLog
-  child_store : CetasChildSessionStore
+  child_store : @cetas_core.CetasChildSessionStore
   session_root : String?
   mut counter : Int32
   mut reconciled : Bool
@@ -54,7 +54,7 @@ fn BoardWorkHost::BoardWorkHost(
     questions: @work.TicketQuestions::TicketQuestions(),
     runs,
     progress: @work.WorkProgressLog::WorkProgressLog(),
-    child_store: CetasChildSessionStore::CetasChildSessionStore(),
+    child_store: @cetas_core.CetasChildSessionStore::new(),
     session_root,
     counter: 0,
     reconciled: false,
@@ -133,11 +133,36 @@ fn BoardWorkHost::persist_runs(self : BoardWorkHost) -> Unit {
 fn BoardWorkHost::child_store_for(
   self : BoardWorkHost,
   task_id : String,
-) -> CetasChildSessionStore {
+) -> @cetas_core.CetasChildSessionStore {
   match self.session_root {
-    Some(root) => CetasChildSessionStore::with_root("\{root}/\{task_id}")
+    Some(root) =>
+      @cetas_core.CetasChildSessionStore::new(
+        durable=Some(
+          @fs_session.JsonlSessionStore("\{root}/\{task_id}")
+          as &@posoco.SessionPort,
+        ),
+      )
     None => self.child_store
   }
+}
+
+///|
+fn BoardWorkHost::child_composer(
+  self : BoardWorkHost,
+  store : @cetas_core.CetasChildSessionStore,
+  question_endpoint~ : &@askquestion.QuestionEndpoint? = None,
+  extra_exts~ : Array[&@posoco.Extension],
+) -> @cetas_core.CetasChildComposer {
+  build_cetas_child_composer(
+    parent_manager=self.manager,
+    parent_mode=self.parent_mode,
+    child_store=Some(store),
+    approval=self.approval,
+    question_endpoint~,
+    extra_exts~,
+    ctx=self.ctx,
+    host_group=Some(self.group),
+  )
 }
 
 ///|
@@ -356,21 +381,7 @@ async fn BoardWorkHost::po_answer(
   let session_id = @work.work_session_id(question.task_id, "po")
   let store = self.child_store_for(question.task_id)
   let mcp_exts = self.mcp_face("po")
-  let composer = CetasChildComposer::CetasChildComposer(
-    parent_manager=self.manager,
-    parent_mode=self.parent_mode,
-    child_store=Some(store),
-    approval=self.approval,
-    ui=None,
-    question=None,
-    question_endpoint=None,
-    extra_exts=mcp_exts,
-    context_fs=self.ctx.fs,
-    feature_fs=self.ctx.fs,
-    cwd=self.ctx.cwd,
-    home=self.ctx.home,
-    host_group=Some(self.group),
-  )
+  let composer = self.child_composer(store, extra_exts=mcp_exts)
   let spec : @subagent.ChildSpec = {
     task: "Answer this question for the development group as the Product Owner.\n\nTicket: \{title}\n\nTicket description:\n\{description}\n\nQuestion:\n\{prompt}\n\nGive the shortest correct answer. Do not modify files.",
     kind_name: "po-answer",
@@ -1644,20 +1655,10 @@ async fn BoardWorkHost::shape(
   }
   observer.run.activity("start", "Started")
   let mcp_exts = self.mcp_face("po")
-  let composer = CetasChildComposer::CetasChildComposer(
-    parent_manager=self.manager,
-    parent_mode=self.parent_mode,
-    child_store=Some(store),
-    approval=self.approval,
-    ui=None,
-    question=None,
+  let composer = self.child_composer(
+    store,
     question_endpoint=Some(endpoint as &@askquestion.QuestionEndpoint),
     extra_exts=mcp_exts,
-    context_fs=self.ctx.fs,
-    feature_fs=self.ctx.fs,
-    cwd=self.ctx.cwd,
-    home=self.ctx.home,
-    host_group=Some(self.group),
   )
   let prompt = if resuming {
     "The previous shaping attempt was interrupted. Continue this same shaping conversation from the durable session, inspect the ticket state if needed, and return the final JSON object now. Do not ask the Customer to repeat information already in the conversation."
@@ -1808,22 +1809,15 @@ async fn BoardWorkHost::start_role(
   let reporting : TicketReportAdapter = { runtime: self, task_id, role, }
   let observer = @work.TicketActivityObserver::{ run, }
   observer.run.activity("start", "Started as \{role}")
-  let mcp_exts = self.mcp_face(role)
-  let composer = CetasChildComposer::CetasChildComposer(
-    parent_manager=self.manager,
-    parent_mode=self.parent_mode,
-    child_store=Some(store),
-    approval=self.approval,
-    ui=None,
-    question=None,
+  let extra_exts = self.mcp_face(role)
+  extra_exts.push(
+    TicketReportTools(endpoint=reporting as &TicketReportEndpoint)
+    as &@posoco.Extension,
+  )
+  let composer = self.child_composer(
+    store,
     question_endpoint=Some(endpoint as &@askquestion.QuestionEndpoint),
-    reporting=Some(reporting as &TicketReportEndpoint),
-    extra_exts=mcp_exts,
-    context_fs=self.ctx.fs,
-    feature_fs=self.ctx.fs,
-    cwd=self.ctx.cwd,
-    home=self.ctx.home,
-    host_group=Some(self.group),
+    extra_exts~,
   )
   let prompt = @work.worker_prompt(task, role, resuming, self.runs_for(task_id))
   let name = match role {
@@ -1996,21 +1990,7 @@ async fn BoardWorkHost::consult_sm(
   sm_exts.push(
     BoardCoordinationTools::{ task_id, brief, } as &@posoco.Extension,
   )
-  let composer = CetasChildComposer::CetasChildComposer(
-    parent_manager=self.manager,
-    parent_mode=self.parent_mode,
-    child_store=Some(store),
-    approval=self.approval,
-    ui=None,
-    question=None,
-    question_endpoint=None,
-    extra_exts=sm_exts,
-    context_fs=self.ctx.fs,
-    feature_fs=self.ctx.fs,
-    cwd=self.ctx.cwd,
-    home=self.ctx.home,
-    host_group=Some(self.group),
-  )
+  let composer = self.child_composer(store, extra_exts=sm_exts)
   let (slot, effort) = match @work.task_model(task) {
     Some(model) => (model.slot, model.effort)
     None =>

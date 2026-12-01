@@ -14,17 +14,9 @@ test "peer host publishes the shared M7 tool names" {
       names.push(tool.name.to_string())
     }
   }
-  assert_eq(
-    names,
-    [
-      "peer_list",
-      "peer_inspect",
-      "peer_send",
-      "peer_ask",
-      "peer_delegate",
-      "peer_reply",
-    ],
-  )
+  assert_eq(names, [
+    "peer_list", "peer_inspect", "peer_send", "peer_ask", "peer_delegate", "peer_reply",
+  ])
 }
 
 ///|

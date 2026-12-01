@@ -12,7 +12,6 @@ import {
   "colmugx/posoco-ext-plan",
   "colmugx/posoco-ext-ratelimit",
   "colmugx/posoco-ext-skills",
-  "colmugx/posoco-ext-subagent",
   "colmugx/posoco-ext-workspace",
   "colmugx/posoco-kit-provider",
   "colmugx/posoco/error",
@@ -165,7 +164,7 @@ pub struct CetasJsAgent {
   mut model_restored_for : String?
   serve_close : @aqueue.Queue[Unit]
   peer_host : JsPeerHost?
-  peer_delegate : CetasPeerDelegate?
+  peer_delegate : @colmugx/cetas-core/lib.CetasPeerDelegate?
 }
 
 pub(all) struct CetasJsConfig {
@@ -191,12 +190,6 @@ pub(all) struct CetasJsRuntime {
   mut magpie_previous_credential : @ext-oauth.ProviderCredential?
 }
 pub fn CetasJsRuntime::CetasJsRuntime(CetasJsConfig) -> Self
-
-pub struct CetasPeerDelegate {
-  composer : &@posoco-ext-subagent.ChildComposer
-  slot : String
-  mut counter : Int32
-}
 
 pub struct CetasPtcMode {
   events : @events.Events?
@@ -380,6 +373,7 @@ pub fn WorkProfile::software() -> Self
 pub fn WorkProfile::to_json(Self) -> @json.Json
 
 // Type aliases
+pub using @colmugx/cetas-core/lib {type CetasPeerDelegate}
 
 // Traits
 pub(open) trait TicketReportEndpoint {

@@ -470,147 +470,6 @@ async fn native_session_scope(
 // ──────────────────────────────────────────────────────────────────────────
 
 ///|
-/// Child transcripts are memory-only, exactly like the JS host's default: they
-/// live as long as the subagent resume registry (the parent Agent), so a fresh
-/// process never reuses a stale `subagent-1` transcript. Parent session
-/// storage stays the parent's alone.
-priv struct NativeChildSessionStore {
-  sessions : Map[String, @posoco.Session]
-}
-
-///|
-fn NativeChildSessionStore::NativeChildSessionStore() -> NativeChildSessionStore {
-  { sessions: Map::from_array([]), }
-}
-
-///|
-fn native_child_session_snapshot(session : @posoco.Session) -> @posoco.Session {
-  { messages: session.messages.copy(), metadata: session.metadata.copy(), }
-}
-
-///|
-impl @posoco.SessionPort for NativeChildSessionStore with fn load(
-  self,
-  id : String,
-) -> @posoco.Session raise @posoco.SessionError {
-  match self.sessions.get(id) {
-    Some(session) => native_child_session_snapshot(session)
-    None => { messages: [], metadata: Map::from_array([]), }
-  }
-}
-
-///|
-impl @posoco.SessionPort for NativeChildSessionStore with fn save(
-  self,
-  id : String,
-  session : @posoco.Session,
-) -> Unit raise @posoco.SessionError {
-  self.sessions[id] = native_child_session_snapshot(session)
-}
-
-///|
-impl @posoco.SessionPort for NativeChildSessionStore with fn append_messages(
-  self,
-  id : String,
-  from_index : Int32,
-  messages : ArrayView[@posoco.Message],
-) -> Unit raise @posoco.SessionError {
-  let _ = from_index
-  let session = match self.sessions.get(id) {
-    Some(value) => native_child_session_snapshot(value)
-    None => { messages: [], metadata: Map::from_array([]), }
-  }
-  let merged = session.messages.copy()
-  for message in messages {
-    merged.push(message)
-  }
-  self.sessions[id] = { messages: merged, metadata: session.metadata, }
-}
-
-///|
-impl @posoco.SessionPort for NativeChildSessionStore with fn truncate(
-  self,
-  id : String,
-  from_index : Int32,
-) -> Unit raise @posoco.SessionError {
-  let session = match self.sessions.get(id) {
-    Some(value) => native_child_session_snapshot(value)
-    None => { messages: [], metadata: Map::from_array([]), }
-  }
-  let len = session.messages.length()
-  let keep = if from_index < 0 {
-    0
-  } else if from_index > len {
-    len
-  } else {
-    from_index
-  }
-  self.sessions[id] = {
-    messages: session.messages[:keep].to_owned(),
-    metadata: session.metadata,
-  }
-}
-
-///|
-/// Adapter between the ask-question extension's endpoint contract and the
-/// subagent extension's parent channel: a child's `ask_question_child` parks
-/// until the spawning parent agent answers it with the `answer_question` tool.
-/// The two extensions never import each other; this is the only place they
-/// meet.
-priv struct NativeParentQuestionEndpoint {
-  channel : @subagent.ParentQuestionChannel
-  child_session : String
-}
-
-///|
-fn NativeParentQuestionEndpoint::new(
-  channel~ : @subagent.ParentQuestionChannel,
-  child_session~ : String,
-) -> NativeParentQuestionEndpoint {
-  { channel, child_session, }
-}
-
-///|
-fn native_parent_question_error(
-  error : @subagent.QuestionError,
-) -> @askquestion.QuestionError {
-  match error {
-    @subagent.QuestionError::Unsupported(detail) =>
-      @askquestion.QuestionError::Unsupported(detail)
-    @subagent.QuestionError::Cancelled => @askquestion.QuestionError::Cancelled
-    @subagent.QuestionError::TimedOut => @askquestion.QuestionError::TimedOut
-    @subagent.QuestionError::Io(detail) =>
-      @askquestion.QuestionError::Io(detail)
-  }
-}
-
-///|
-impl @askquestion.QuestionEndpoint for NativeParentQuestionEndpoint with fn request(
-  self : NativeParentQuestionEndpoint,
-  origin_call~ : String,
-  req~ : @posoco.UiRequest,
-) -> @posoco.UiResponse raise @askquestion.QuestionError {
-  self.channel.ask(child_session=self.child_session, origin_call~, req~) catch {
-    error => raise native_parent_question_error(error)
-  }
-}
-
-///|
-impl @askquestion.QuestionEndpoint for NativeParentQuestionEndpoint with fn request_with_audience(
-  self : NativeParentQuestionEndpoint,
-  origin_call~ : String,
-  audience~ : String,
-  req~ : @posoco.UiRequest,
-) -> @posoco.UiResponse raise @askquestion.QuestionError {
-  // The parent channel has one answerer (the spawning agent); a host-defined
-  // audience token has no routing meaning here.
-  let _ = audience
-  self.channel.ask(child_session=self.child_session, origin_call~, req~) catch {
-    error => raise native_parent_question_error(error)
-  }
-}
-
-///|
 /// Live-children bookkeeping for one parent session, fed from the subagent
 /// event stream. A detached child keeps running after the spawning turn
 /// returns, so this meter — not `busy` — decides whether retiring the handle
@@ -641,34 +500,6 @@ fn NativeChildMeter::live_count(self : NativeChildMeter) -> Int32 {
 }
 
 ///|
-/// Native child composer: assembles one child Agent per spawn. It reuses the
-/// parent's model slots through a fresh router value (mutable active selection
-/// is never shared), the parent's workspace anchor/approval source, and the
-/// reconstructable Cetas core tool face. Depth 1 is structural — the child face
-/// never contains `subagent`/`agent_swarm`.
-priv struct NativeChildComposer {
-  fs : &@workspace.WorkspaceFs
-  cwd : String
-  home : String
-  /// One store for every child of this parent, so `resume` on a child session
-  /// id continues the same transcript (a per-spawn store would silently start a
-  /// resumed child empty). The parent Agent's lifetime bounds it.
-  store : NativeChildSessionStore
-  /// The parent's model manager: children rebuild a fresh per-child selection
-  /// over the same manager material.
-  manager : ModelManagerFace
-  /// Live parent posture, read at each spawn so `/permission` switches apply to
-  /// children composed afterwards.
-  parent_mode : () -> @permission.PermissionMode
-  approval : &@permission.ApprovalSource?
-  ui : &@posoco.UiPort?
-  /// Parent-agent question channel: a child face that includes `ask_question`
-  /// gets `ask_question_child`, answered by the spawning parent.
-  question : @subagent.ParentQuestionChannel
-  host_group : @async.TaskGroup?
-}
-
-///|
 /// The child's default core face: the same reconstructable capability list the
 /// JS host expands, with the platform's shell name resolved.
 fn native_child_tool_names() -> Array[String] {
@@ -690,119 +521,6 @@ fn native_child_tool_names() -> Array[String] {
 }
 
 ///|
-impl @subagent.ChildComposer for NativeChildComposer with fn compose(
-  self : NativeChildComposer,
-  spec : @subagent.ChildSpec,
-) -> @posoco.Agent raise @subagent.ComposerError {
-  // Fresh per-child selection over the parent's manager material: provider
-  // ports may be shared, the active slot/effort selection never is.
-  let child_model = self.manager.manager_subagent_extension(
-    spec_slot=spec.slot,
-    spec_effort=spec.effort,
-  )
-  let permission = @permission.PermissionPolicy(
-    @cetas_core.effective_child_mode((self.parent_mode)(), spec.mode),
-    approval=self.approval,
-    workspace=Some(@devkit.WorkspaceAnchor::WorkspaceAnchor(self.cwd)),
-  )
-  let exts : Array[&@posoco.Extension] = [
-    child_model,
-    permission as &@posoco.Extension,
-    @cetas_core.child_io_extension(
-      id="cetas_native_child_io",
-      store=self.store as &@posoco.SessionPort,
-      observers=spec.observers,
-    ),
-  ]
-  if spec.context_files {
-    exts.push(
-      @cetas_core.child_context_extension(self.fs, home=self.home, cwd=self.cwd) catch {
-        error =>
-          raise @subagent.ComposerError::Failed(
-            "child context composition failed: " + error.to_string(),
-          )
-      },
-    )
-  }
-  match spec.skills {
-    Some(requested) => {
-      let skills = build_cetas_skills(
-        ctx={ fs: self.fs, cwd: self.cwd, home: self.home, },
-        manuals=@forme.Forme::Forme().builtin_manual_skills(),
-        requested=Some(requested),
-      ) catch {
-        error =>
-          raise @subagent.ComposerError::Failed(
-            "child skills composition failed: " + error.to_string(),
-          )
-      }
-      match skills {
-        Some(skills) => exts.push(skills)
-        None => ()
-      }
-    }
-    None => ()
-  }
-  let tool_names : Array[String] = match spec.tools {
-    Some(names) => names
-    None => native_child_tool_names()
-  }
-  // Interactive child faces ask the spawning parent agent, never the human:
-  // the parent answers with the `answer_question` tool this composition
-  // provides.
-  let question : &@askquestion.QuestionEndpoint? = if tool_names.contains(
-      "ask_question",
-    ) {
-    Some(
-      NativeParentQuestionEndpoint::new(
-        channel=self.question,
-        child_session=spec.session_id,
-      )
-      as &@askquestion.QuestionEndpoint,
-    )
-  } else {
-    None
-  }
-  let tools = build_cetas_tools(
-    ctx={ fs: self.fs, cwd: self.cwd, home: self.home, },
-    tool_names,
-    question~,
-    host_group=self.host_group,
-  ) catch {
-    error =>
-      raise @subagent.ComposerError::Failed(
-        "child tool composition failed: " + error.to_string(),
-      )
-  }
-  for ext in tools {
-    exts.push(ext)
-  }
-  match self.ui {
-    Some(ui) =>
-      exts.push(
-        @cetas_core.UiPortExtension::UiPortExtension(
-          id="cetas_native_child_ui",
-          ui~,
-        )
-        as &@posoco.Extension,
-      )
-    None => ()
-  }
-  @posoco.Agent(
-    exts~,
-    config=@cetas_core.default_agent_config(
-      system_prompt=Some(spec.system_prompt),
-    ),
-    events=@posoco.EventSystem(),
-  ) catch {
-    error =>
-      raise @subagent.ComposerError::Failed(
-        "child agent composition failed: " + error.to_string(),
-      )
-  }
-}
-
-///|
 /// Compose the native delegation surface. Called only for the opted-in native
 /// projection; the default console never builds it, so no `subagent` tool is
 /// offered and no child ever runs.
@@ -821,139 +539,60 @@ async fn compose_native_subagents(
   manager : ModelManagerFace,
   parent_mode : () -> @permission.PermissionMode,
   observers~ : Array[(@subagent_kit.SubagentEvent) -> Unit],
-) -> (&@posoco.Extension, NativePeerDelegate) {
-  // PStack kind presets travel the settings-carried `extra` slot ahead of any
-  // host extras, so the loader's last-writer-wins merge lets a same-named
-  // user kind (and any on-disk overlay) win. An embedded parse failure drops
-  // the presets rather than the delegation surface; on-disk kind overlays
-  // stay optional product configuration and an IO failure must not disable
-  // the builtin delegation surface either.
-  let extras : Array[@kind.KindSpec] = match @pstack.Pstack::embedded_kinds() {
-    Ok(presets) => presets
-    Err(_) => []
+  warn~ : async (String) -> Unit noraise,
+) -> @cetas_core.CetasSubagentSurface {
+  let (config, user_kinds) = @cetas_core.load_cetas_subagent_settings(fs, home~) catch {
+    error => {
+      // Optional delegation settings must not prevent a native session from
+      // starting. Keep the builtin surface available and surface the error.
+      warn(error.to_string())
+      (@subagent_kit.SubagentConfig::defaults(), [])
+    }
   }
-  let catalog : @kind.KindCatalog = @kind.KindCatalog::load(
-    home~,
-    cwd~,
-    extra=extras,
-  ) catch {
-    _ => @kind.KindCatalog::builtin()
-  }
-  let config = @subagent_kit.SubagentConfig::defaults()
-  let broker = @subagent.QuestionBroker::QuestionBroker(
-    answer_timeout_ms=config.limits.answer_timeout_ms,
+  let catalog = @cetas_core.compose_cetas_subagent_catalog(
+    @kind.KindCatalog::load(
+      home~,
+      cwd~,
+      extra=@cetas_core.cetas_subagent_extra_kinds(user_kinds),
+    ),
+    canonical_cetas_tool_name,
   )
-  let composer = NativeChildComposer::{
-    fs,
-    cwd,
-    home,
-    store: NativeChildSessionStore::NativeChildSessionStore(),
-    manager,
-    parent_mode,
-    approval: Some(approval),
-    ui: Some(ui),
-    question: broker.channel(),
-    host_group: Some(group),
-  }
   let control = manager.manager_control()
-  let selection = control.active_selection()
-  let tools = @subagent.SubagentTools::SubagentTools(
+  let ctx : @cetas_core.HostContext = { fs, cwd, home, }
+  @cetas_core.compose_cetas_subagents(
     catalog~,
     config~,
-    composer=composer as &@subagent.ChildComposer,
-    parent_slot=selection.model_id,
-    parent_effort=selection.effort,
-    parent_selection=Some(fn() {
+    parent_selection=fn() {
       let current = control.active_selection()
       (current.model_id, current.effort)
-    }),
+    },
+    build_composer=fn(channel) {
+      @cetas_core.CetasChildComposer::new(
+        model_fork=(slot, effort) => {
+          manager.manager_subagent_extension(spec_slot=slot, spec_effort=effort)
+        },
+        parent_mode~,
+        approval=Some(approval),
+        ui=Some(ui),
+        question=Some(channel),
+        context_fs=fs,
+        cwd~,
+        home~,
+        default_tools=native_child_tool_names(),
+        build_tools=(names, question) => {
+          build_cetas_tools(ctx~, names, question~, host_group=Some(group))
+        },
+        build_skills=requested => {
+          build_cetas_skills(
+            ctx~,
+            manuals=@forme.Forme::Forme().builtin_manual_skills(),
+            requested=Some(requested),
+          )
+        },
+      )
+      as &@subagent.ChildComposer
+    },
     observers~,
     auto_wakeup=false,
-    question=Some(broker),
   )
-  let delegate = NativePeerDelegate::{
-    composer: composer as &@subagent.ChildComposer,
-    slot: selection.model_id,
-    counter: 0,
-  }
-  (tools as &@posoco.Extension, delegate)
-}
-
-///|
-/// Bounded, locally authorized delegation for an inbound `peer_delegate`.
-///
-/// The target runs one read-only child through the same child composer the
-/// `subagent` tool uses, so the parent's permission posture, workspace anchor,
-/// approval source, and context loader all still apply. The task never enters
-/// the target's main transcript and never waits on a human: a delegate that
-/// outlives its budget is cancelled with an explicit failure.
-priv struct NativePeerDelegate {
-  composer : &@subagent.ChildComposer
-  slot : String
-  mut counter : Int32
-}
-
-///|
-/// Hard ceiling for one delegated summary handed back over the wire. The
-/// transport bound is 1 MiB; a summary well below it keeps a remote request
-/// from turning into an unbounded transcript copy.
-const PEER_DELEGATE_MAX_OUTPUT : Int32 = 16384
-
-///|
-fn peer_delegate_prompt() -> String {
-  "You are running one bounded task delegated by another Cetas session. " +
-  "Use read-only tools, do not modify the workspace, do not ask questions, " +
-  "and finish with a concise summary of findings and the files you read."
-}
-
-///|
-async fn NativePeerDelegate::run(
-  self : NativePeerDelegate,
-  task : String,
-  timeout_ms : Int32,
-) -> Result[String, String] noraise {
-  if task.trim().is_empty() {
-    return Err("delegated task must not be empty")
-  }
-  self.counter += 1
-  let session_id = "peer-delegate-" + self.counter.to_string()
-  let spec : @subagent.ChildSpec = {
-    task,
-    kind_name: "explore",
-    session_id,
-    resuming: false,
-    tools: Some(["read", "grep", "glob"]),
-    skills: None,
-    mode: @permission.PermissionMode::ReadOnly,
-    system_prompt: peer_delegate_prompt(),
-    slot: self.slot,
-    effort: None,
-    context_files: true,
-    observers: [],
-  }
-  let agent = self.composer.compose(spec) catch {
-    @subagent.ComposerError::Failed(reason) =>
-      return Err("delegate composition failed: " + reason)
-  }
-  let limited : Int32 = if timeout_ms <= 0 {
-    600000
-  } else if timeout_ms > 600000 {
-    600000
-  } else {
-    timeout_ms
-  }
-  let outcome : String? = @async.with_timeout_opt(limited, () => {
-    @cetas_core.run_prompt(agent, task, session_id)
-  }) catch {
-    error => return Err("delegate run failed: " + error.to_string())
-  }
-  match outcome {
-    Some(text) =>
-      if text.length() > PEER_DELEGATE_MAX_OUTPUT.to_int() {
-        Ok(text[:PEER_DELEGATE_MAX_OUTPUT.to_int()].to_owned() + "\n…(truncated)")
-      } else {
-        Ok(text)
-      }
-    None => Err("delegate exceeded its \{limited} ms budget")
-  }
 }

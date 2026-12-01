@@ -17,7 +17,6 @@ import {
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/os_error",
   "moonbitlang/core/async/stdio",
-  "moonbitlang/core/async/types",
   "colmugx/cetas-ext-forme/lib" @forme,
   "colmugx/posoco-ext-read" @read,
   "colmugx/posoco-ext-write" @write,
@@ -33,6 +32,11 @@ import {
   "colmugx/posoco-ext-askquestion" @askquestion,
   "colmugx/posoco-ext-handoff" @handoff,
   "posoco/ext-herdr" @herdr,
+}
+
+#cfg(target = "wasm")
+import {
+  "moonbitlang/core/async/types",
 }
 
 import {

@@ -58,7 +58,7 @@ test "native child events keep attribution and separate turn from terminal" {
         label="background_terminal",
         data=Json::object({
           "child_session": Json::string("subagent-1"),
-          "kind": Json::string("explore"),
+          "kind": Json::string("context_probe"),
           "state": Json::string("completed"),
           "summary": Json::string("all reads done"),
           "task_id": Json::string("task-1"),
@@ -286,8 +286,8 @@ test "native question ids match the advertised answer forms" {
 }
 
 ///|
-/// Tool-call fixture for driving the real `notify_user` face.
-fn native_notify_ctx(call : @posoco.ToolCall) -> @posoco.ToolCallContext {
+/// Tool-call fixture for driving a composed tool provider.
+fn native_test_tool_ctx(call : @posoco.ToolCall) -> @posoco.ToolCallContext {
   @posoco.ToolCallContext(
     effect_id=@kernel.EffectId::{ value: 0, },
     call_id=call.call_id,
@@ -319,7 +319,7 @@ async test "native non-blocking question lifecycle is real and answerable" {
       "type": Json::string("input"),
     }),
   }
-  ignore(@posoco.ToolProvider::execute(tools, native_notify_ctx(call)))
+  ignore(@posoco.ToolProvider::execute(tools, native_test_tool_ctx(call)))
   let asked = native_decode(raw)
   assert_eq(asked.length(), 1)
   let frame = asked[0]
@@ -407,20 +407,43 @@ async test "native session scope activates, retires and degrades" {
 // ──────────────────────────────────────────────────────────────────────────
 
 ///|
-/// Model port that is never called: the composition assertions below only need
-/// a slot to route the child through.
-priv struct NativeTestModel {}
+/// Offline model that records the prompt actually offered to each child.
+priv struct NativeTestModel {
+  prompts : Array[String]
+  tool_faces : Array[Array[String]]
+}
 
 ///|
 impl @posoco.ModelPort for NativeTestModel with fn chat(
-  _self,
+  self,
   _scope,
-  _messages,
-  _tools,
+  messages,
+  tools,
   _options,
   _stream,
 ) -> @posoco.ModelCallResult raise @posoco.ModelError {
-  raise @posoco.ModelError::ResponseParse("test model is never called")
+  let prompt = StringBuilder()
+  for message in messages {
+    if message is @posoco.Message::SystemMessage(content~) {
+      for block in content {
+        if block is @posoco.Content::Text(text) {
+          prompt.write_string(text)
+        }
+      }
+    }
+  }
+  self.prompts.push(prompt.to_string())
+  self.tool_faces.push(tools.map(def => def.name.to_string()))
+  {
+    completion: @posoco.Completion(
+      content=[@posoco.Content::Text("child summary")],
+      tool_calls=[],
+      reasoning=None,
+      finish_reason=@posoco.FinishReason::Stop,
+      usage=None,
+    ),
+    processed_messages: messages.to_owned(),
+  }
 }
 
 ///|
@@ -441,8 +464,8 @@ impl @posoco.ModelPort for NativeTestModel with fn provider_config(_self) -> @po
 }
 
 ///|
-fn native_test_router() -> @ext_llm.RouterModelPort {
-  let port : &@posoco.ModelPort = NativeTestModel::{ }
+fn native_test_router(model : NativeTestModel) -> @ext_llm.RouterModelPort {
+  let port = model as &@posoco.ModelPort
   let slot = @ext_llm.ModelSlot::ModelSlot(
     id="main",
     label="main",
@@ -456,45 +479,119 @@ fn native_test_router() -> @ext_llm.RouterModelPort {
 }
 
 ///|
-/// The opted-in native runtime really offers delegation: the composed extension
-/// is the subagent tool provider, it publishes `subagent`/`answer_question`/
-/// `stop_subagent`, and the child-event sink handed in is the one the extension
-/// multicasts through.
-async test "native composition provides the real delegation surface" {
+/// The native tool and bounded peer delegate both use the shared child
+/// composer. Context must reach the child's model, not just the manifest.
+async test "native delegation loads project instructions into the child prompt" {
   @async.with_task_group(group => {
-    let fs : &@workspace.WorkspaceFs = @workspace.NativeWorkspaceFs()
+    let home = permission_fixture("subagent")
+    let cwd = @fs.tmpdir(prefix="cetas-subagent-cwd-")
+    let fs = @workspace.NativeWorkspaceFs()
+    let context = "Native child context regression marker"
+    fs.write_file(cwd + "/AGENTS.md", context)
+    fs.write_file(
+      home + "/.cetas/settings.json",
+      (
+        #|{"subagent":{"kinds":[{
+        #|  "name":"context_probe","description":"Check project context",
+        #|  "tools":["read"],"mode":"readonly"
+        #|}]}}
+      ),
+    )
     let hub = EventHub::new()
     let registry = UiRegistry::new()
     let ui_port : &@posoco.UiPort = HubUiPort::new(hub, registry, "session-a")
     let approval : &@permission.ApprovalSource = UiBlockingApprovalSource::new(
       ui_port,
     )
-    let received : Array[String] = []
-    let (ext, _delegate) = compose_native_subagents(
+    let received : Array[@subagent_kit.SubagentEvent] = []
+    let model : NativeTestModel = { prompts: [], tool_faces: [], }
+    let surface = compose_native_subagents(
       fs,
-      "/tmp/cetas-go-subagent-home",
-      "/tmp/cetas-go-subagent-cwd",
+      home,
+      cwd,
       group,
       ui_port,
       approval,
-      Providers(native_test_router()),
+      Providers(native_test_router(model)),
       fn() { @permission.PermissionMode::WorkspaceWrite },
-      observers=[fn(event) { received.push(event.child_session) }],
+      observers=[fn(event) { received.push(event) }],
+      warn=fn(message) { abort(message) },
     )
-    let manifest = ext.manifest()
+    let manifest = surface.extension.manifest()
     assert_eq(manifest.id, "posoco_ext_subagent")
-    let names : Array[String] = []
-    for provider in manifest.tools {
-      for def in provider.list_tools() {
-        names.push(def.name.to_string())
-      }
-    }
+    let provider = manifest.tools[0]
+    let names = provider.list_tools().map(def => def.name.to_string())
     assert_true(names.contains("subagent"))
     assert_true(names.contains("answer_question"))
     assert_true(names.contains("stop_subagent"))
-    // Child composition is the host's: it must not re-expose delegation to the
-    // child (depth 1 is structural).
-    assert_false(names.contains("agent_swarm"))
     assert_true(received.is_empty())
+    for context_files in [true, false] {
+      let call : @posoco.ToolCall = {
+        call_id: @posoco.CallId::unchecked("call-context"),
+        name: @posoco.ToolName::unchecked("subagent"),
+        arguments: Json::object({
+          "kind": Json::string("context_probe"),
+          "task": Json::string("Inspect the project"),
+          "background": Json::boolean(false),
+          "context_files": Json::boolean(context_files),
+        }),
+      }
+      let outcome = provider.execute(native_test_tool_ctx(call))
+      match outcome {
+        @posoco.ToolOutcome::Success(content~, ..) =>
+          assert_true(content.contains("child summary"))
+        _ => fail("expected child success: " + outcome.to_string())
+      }
+    }
+    assert_true(
+      received.any(event => event.event is @posoco.TurnEvent::TurnCompleted),
+    )
+    assert_eq(
+      surface.delegate.run("Inspect the project", 5000),
+      Ok("child summary\n"),
+    )
+    let prompts = model.prompts
+    assert_eq(prompts.length(), 3)
+    assert_true(prompts[0].contains("<cetas-context "))
+    assert_true(prompts[0].contains(context))
+    assert_false(prompts[1].contains(context))
+    assert_true(prompts[2].contains(context))
+    assert_eq(model.tool_faces[0], ["read"])
+    let peer_tools = model.tool_faces[2]
+    assert_eq(peer_tools.length(), 3)
+    for tool in ["read", "grep", "glob"] {
+      assert_true(peer_tools.contains(tool))
+    }
+    permission_fixture_cleanup(cwd)
+    permission_fixture_cleanup(home)
+  })
+}
+
+///|
+async test "non-native console never composes subagent or a peer delegate" {
+  @async.with_task_group(group => {
+    let cwd = @fs.tmpdir(prefix="cetas-web-subagent-")
+    let home = permission_fixture("web-subagent")
+    let config = console_config(
+      @workspace.NativeWorkspaceFs(),
+      home,
+      "cetas-web",
+      "cetas-web/0.1",
+    )
+    let runtime = compose_console_runtime(config, cwd, group)
+    assert_false(
+      roster_ext_ids(runtime.zoo_json()).contains("posoco_ext_subagent"),
+    )
+    assert_true(runtime.active().active().children is None)
+    let session_id = permission_ok(runtime.new_session())
+    assert_true(runtime.active().active().children is None)
+    assert_false(
+      runtime.peer_delegate_start(
+        session_id, "req-1", "Inspect the project", 5000,
+      ),
+    )
+    runtime.shutdown_all()
+    permission_fixture_cleanup(cwd)
+    permission_fixture_cleanup(home)
   })
 }

@@ -96,7 +96,7 @@ priv struct SessionHandle {
   peer_host : PeerHost?
   /// Bounded, locally authorized delegation runner for inbound delegate
   /// requests. `None` when this process did not compose the subagent surface.
-  peer_delegate : NativePeerDelegate?
+  peer_delegate : @cetas_core.CetasPeerDelegate?
   /// Live background children of this session, fed by the subagent event
   /// stream. `None` when the delegation surface was never composed. A turn
   /// finishing does not finish its detached children, so `busy` alone cannot
@@ -671,11 +671,11 @@ async fn compose_session_agent(
   // Native only: the real delegation surface, with child events forwarded to
   // this session's sink. The default console never composes it.
   let mut children : NativeChildMeter? = None
-  let mut peer_delegate : NativePeerDelegate? = None
+  let mut peer_delegate : @cetas_core.CetasPeerDelegate? = None
   match native_subagent_sink(hub, session_id, native_ui~) {
     Some(sink) => {
       let meter : NativeChildMeter = { live: Map::from_array([]), }
-      let (subagents, delegate) = compose_native_subagents(
+      let subagents = compose_native_subagents(
         fs,
         home,
         cwd,
@@ -685,9 +685,10 @@ async fn compose_session_agent(
         manager,
         fn() { policy.mode() },
         observers=[sink, fn(event) { meter.observe(event) }],
+        warn~,
       )
-      tail_exts.push(subagents)
-      peer_delegate = Some(delegate)
+      tail_exts.push(subagents.extension)
+      peer_delegate = Some(subagents.delegate)
       children = Some(meter)
     }
     None => ()
@@ -1614,7 +1615,7 @@ async fn build_workspace(
   )
   let questions = native_question_tools(hub, first_session_id, native_ui~)
   let mut first_children : NativeChildMeter? = None
-  let mut first_peer_delegate : NativePeerDelegate? = None
+  let mut first_peer_delegate : @cetas_core.CetasPeerDelegate? = None
   let feature_exts = build_compiled_recipe_features(
     ctx={ fs, cwd, home, },
     host_group=Some(group),
@@ -1698,7 +1699,7 @@ async fn build_workspace(
   match native_subagent_sink(hub, first_session_id, native_ui~) {
     Some(sink) => {
       let meter : NativeChildMeter = { live: Map::from_array([]), }
-      let (subagents, delegate) = compose_native_subagents(
+      let subagents = compose_native_subagents(
         fs,
         home,
         cwd,
@@ -1708,9 +1709,10 @@ async fn build_workspace(
         manager,
         fn() { policy.mode() },
         observers=[sink, fn(event) { meter.observe(event) }],
+        warn~,
       )
-      tail_exts.push(subagents)
-      first_peer_delegate = Some(delegate)
+      tail_exts.push(subagents.extension)
+      first_peer_delegate = Some(subagents.delegate)
       first_children = Some(meter)
     }
     None => ()
@@ -2213,6 +2215,7 @@ pub fn ConsoleRuntime::pi_guest_result(
 }
 
 ///|
+
 ///|
 /// Settle one peer tool call. Unknown, duplicate, or cross-session request ids
 /// return `false` without touching the Agent.

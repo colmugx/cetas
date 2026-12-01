@@ -43,23 +43,19 @@ pub fn PeerHost::new(session_id : String, hub : EventHub) -> PeerHost {
 }
 
 ///|
-pub impl @posoco.Extension for PeerHost with fn extension_id(
-  _self : PeerHost,
-) -> String {
+pub impl @posoco.Extension for PeerHost with fn extension_id(_self : PeerHost) -> String {
   PEER_HOST_OWNER
 }
 
 ///|
-pub impl @posoco.Extension for PeerHost with fn manifest(
-  self : PeerHost,
-) -> @posoco.ExtensionManifest {
+pub impl @posoco.Extension for PeerHost with fn manifest(self : PeerHost) -> @posoco.ExtensionManifest {
   @posoco.ExtensionManifest(id=PEER_HOST_OWNER, tools=[self])
 }
 
 ///|
-pub impl @posoco.ToolProvider for PeerHost with fn list_tools(
-  self : PeerHost,
-) -> Array[@posoco.ToolDef] {
+pub impl @posoco.ToolProvider for PeerHost with fn list_tools(self : PeerHost) -> Array[
+  @posoco.ToolDef,
+] {
   self.defs.copy()
 }
 
@@ -83,11 +79,7 @@ pub impl @posoco.ToolProvider for PeerHost with fn execute(
 /// turn `peer_list` into a send.
 fn peer_request_of(ctx : @posoco.ToolCallContext) -> Json {
   let name = ctx.name.to_string()
-  let op = if name.has_prefix("peer_") {
-    name[5:].to_owned()
-  } else {
-    name
-  }
+  let op = if name.has_prefix("peer_") { name[5:].to_owned() } else { name }
   let fields = match ctx.arguments {
     Json::Object(fields) => fields.copy()
     _ => Map::from_array([])
@@ -184,9 +176,7 @@ pub fn ConsoleRuntime::peer_inject(
         if !handle.busy {
           return None
         }
-        let blocks : Array[@posoco.Content] = [
-          @posoco.Content::Text(envelope),
-        ]
+        let blocks : Array[@posoco.Content] = [@posoco.Content::Text(envelope)]
         let message : @posoco.Message = @posoco.Message::UserMessage(
           content=blocks,
         )

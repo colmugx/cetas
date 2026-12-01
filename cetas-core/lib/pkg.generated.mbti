@@ -3,20 +3,25 @@ package "colmugx/cetas-core/lib"
 
 import {
   "colmugx/posoco",
+  "colmugx/posoco-ext-askquestion",
   "colmugx/posoco-ext-credentials",
   "colmugx/posoco-ext-custom",
   "colmugx/posoco-ext-fs-session",
+  "colmugx/posoco-ext-kind",
   "colmugx/posoco-ext-permission",
   "colmugx/posoco-ext-profiles",
   "colmugx/posoco-ext-ratelimit",
+  "colmugx/posoco-ext-subagent",
   "colmugx/posoco-ext-workspace",
   "colmugx/posoco-kit-model-management",
   "colmugx/posoco-kit-provider",
+  "colmugx/posoco-kit-subagent",
   "colmugx/posoco/error",
   "colmugx/posoco/events",
   "colmugx/posoco/kernel",
   "colmugx/posoco/port",
   "colmugx/posoco/runtime",
+  "colmugx/posoco/types",
   "moonbitlang/core/async",
   "moonbitlang/core/json",
   "posoco/devkit",
@@ -25,6 +30,8 @@ import {
 }
 
 // Values
+pub const PEER_DELEGATE_MAX_OUTPUT : Int32 = 16384
+
 pub fn all_api_key_factories(@devkit.ExtContext, Map[String, @json.Json]) -> Array[&@posoco-kit-provider.ApiKeyFactory]
 
 pub fn all_provider_factories(@devkit.ExtContext, Map[String, @json.Json]) -> Array[&@posoco-kit-provider.ProviderFactory]
@@ -67,11 +74,21 @@ pub fn cetas_shared_capabilities() -> Array[CetasCapability]
 
 pub fn cetas_skills_max_instruction_chars() -> Int32
 
+pub fn cetas_subagent_extra_kinds(Array[@posoco-ext-kind.KindSpec]) -> Array[@posoco-ext-kind.KindSpec]
+
 pub fn cetas_system_prompt(cwd~ : String) -> String
+
+pub async fn child_context_extension(&@posoco-ext-workspace.WorkspaceFs, home~ : String, cwd~ : String) -> &@port.Extension
+
+pub fn child_io_extension(id~ : String, store~ : &@port.SessionPort, observers~ : Array[&@port.Observer]) -> &@port.Extension
 
 pub fn compatible_provider_factories(Map[String, @json.Json], @devkit.ExtContext) -> Array[@posoco-ext-custom.CustomProvider]
 
 pub fn compose_cetas_agent(session~ : CetasSession, tail_exts? : Array[&@port.Extension], runtime? : &@runtime.Runtime?, runtime_group? : @async.TaskGroup?) -> @posoco.Agent raise @error.CompositionError
+
+pub fn compose_cetas_subagent_catalog(@posoco-ext-kind.KindCatalog, (String) -> String) -> @posoco-ext-kind.KindCatalog
+
+pub fn compose_cetas_subagents(catalog~ : @posoco-ext-kind.KindCatalog, config~ : @posoco-kit-subagent.SubagentConfig, parent_selection~ : () -> (String, String?), build_composer~ : (@posoco-ext-subagent.ParentQuestionChannel) -> &@posoco-ext-subagent.ChildComposer, observers? : Array[(@posoco-kit-subagent.SubagentEvent) -> Unit], auto_wakeup? : Bool) -> CetasSubagentSurface
 
 pub fn credentials_path(String) -> String
 
@@ -85,9 +102,13 @@ pub fn default_agent_config(max_tool_rounds? : Int32?, max_tool_depth? : Int32?,
 
 pub fn deferred_tool_hints() -> Map[String, String]
 
+pub fn effective_child_mode(@posoco-ext-permission.PermissionMode, @posoco-ext-permission.PermissionMode) -> @posoco-ext-permission.PermissionMode
+
 pub fn list_persisted_rewind_points(String) -> Array[PersistedRewindPoint]
 
 pub async fn load_cetas_profiles(&@posoco-ext-workspace.WorkspaceFs, home~ : String, cwd~ : String) -> Array[@posoco-ext-profiles.ProfileManifest]
+
+pub async fn load_cetas_subagent_settings(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> (@posoco-kit-subagent.SubagentConfig, Array[@posoco-ext-kind.KindSpec]) raise @error.CompositionError
 
 pub async fn load_provider_settings(&@posoco-ext-workspace.WorkspaceFs, home~ : String, label? : String) -> Map[String, @json.Json] raise @error.CompositionError
 
@@ -177,6 +198,8 @@ pub fn source_for_factory(&@posoco-kit-provider.ProviderFactory, ProviderCredent
 
 pub fn static_provider_ids() -> Map[String, Unit]
 
+pub fn subagent_settings_from_json(String) -> (@posoco-kit-subagent.SubagentConfig, Array[@posoco-ext-kind.KindSpec]) raise @error.CompositionError
+
 pub fn swap_platform_catalog(Array[@posoco-kit-provider.ProviderModelCatalog], String, @posoco-kit-provider.ProviderModelCatalog) -> Unit
 
 pub fn try_build_provider_catalog(&@posoco-kit-provider.ProviderFactory, ProviderCredentialSnapshot, cached_models? : @json.Json?) -> Result[@posoco-kit-provider.ProviderModelCatalog?, @error.CompositionError]
@@ -237,11 +260,32 @@ pub(all) struct CetasCapability {
   recipe : String?
 }
 
+pub struct CetasChildComposer {
+  // private fields
+}
+pub fn CetasChildComposer::new(model_fork~ : (String, String?) -> &@port.Extension raise @posoco-ext-subagent.ComposerError, parent_mode~ : () -> @posoco-ext-permission.PermissionMode, child_store? : CetasChildSessionStore?, approval? : &@posoco-ext-permission.ApprovalSource?, ui? : &@port.UiPort?, question? : @posoco-ext-subagent.ParentQuestionChannel?, question_endpoint? : &@posoco-ext-askquestion.QuestionEndpoint?, extra_exts? : Array[&@port.Extension], context_fs~ : &@posoco-ext-workspace.WorkspaceFs, cwd~ : String, home~ : String, default_tools~ : Array[String], build_tools~ : (Array[String], &@posoco-ext-askquestion.QuestionEndpoint?) -> Array[&@port.Extension] raise @error.CompositionError, build_skills~ : async (Array[String]) -> &@port.Extension? raise @error.CompositionError) -> Self
+pub fn CetasChildComposer::resolve_child_mode(Self, @posoco-ext-permission.PermissionMode) -> @posoco-ext-permission.PermissionMode
+pub impl @posoco-ext-subagent.ChildComposer for CetasChildComposer
+
+pub struct CetasChildSessionStore {
+  // private fields
+}
+pub async fn CetasChildSessionStore::clear_session(Self, String) -> Unit raise @error.SessionError
+pub async fn CetasChildSessionStore::load(Self, String) -> @types.Session raise @error.SessionError
+pub fn CetasChildSessionStore::new(durable? : &@port.SessionPort?) -> Self
+pub async fn CetasChildSessionStore::save(Self, String, @types.Session) -> Unit raise @error.SessionError
+pub impl @port.SessionPort for CetasChildSessionStore
+
 pub(all) struct CetasModelManager {
   extension : &@port.Extension
   port : &@port.ModelPort
   control : &@posoco-kit-model-management.ModelManagerControl
 }
+
+pub struct CetasPeerDelegate {
+  // private fields
+}
+pub async fn CetasPeerDelegate::run(Self, String, Int32) -> Result[String, String] noraise
 
 pub(all) struct CetasPlatform {
   home : String
@@ -300,6 +344,11 @@ pub fn CetasSession::providers_router(Self) -> @ext-llm.RouterModelPort raise @e
 pub(all) struct CetasSessionBackend {
   extension : &@port.Extension
   port : &@port.SessionPort
+}
+
+pub struct CetasSubagentSurface {
+  extension : &@port.Extension
+  delegate : CetasPeerDelegate
 }
 
 pub struct CetasWorkflowSettings {

@@ -73,30 +73,31 @@ pub fn cetas_shared_capabilities() -> Array[CetasCapability] {
 /// order. `None` entries in `recipe` are assembled by the host itself.
 pub fn cetas_host_capabilities(host : String) -> Array[CetasCapability] {
   match host {
-    "js" =>
-      [
+    "js" | "native" => {
+      // The JS and Go terminals share the delegation surface; the remaining
+      // hosts have not opted into it. These entries aren't recipe-built.
+      let entries = [
         capability("herdr", "posoco/ext-herdr", None),
         capability("mcp", "colmugx/posoco-ext-mcp", None),
         capability("plan", "colmugx/posoco-ext-plan", None),
-        capability("pi_adaptor", "colmugx/posoco-ext-pi-adaptor", None),
+      ]
+      if host == "js" {
+        entries.push(
+          capability("pi_adaptor", "colmugx/posoco-ext-pi-adaptor", None),
+        )
+      }
+      entries.append([
         capability("stats", "colmugx/posoco-ext-stats", None),
         capability("statusbar", "colmugx/posoco-ext-statusbar", None),
         capability("subagent", "colmugx/posoco-ext-subagent", None),
         capability("kind", "colmugx/posoco-ext-kind", None),
         capability("subagent_kit", "colmugx/posoco-kit-subagent", None),
-        capability("board", "colmugx/posoco-ext-board", None),
-      ]
-    "native" =>
-      [
-        capability("herdr", "posoco/ext-herdr", None),
-        capability("mcp", "colmugx/posoco-ext-mcp", None),
-        capability("plan", "colmugx/posoco-ext-plan", None),
-        capability("stats", "colmugx/posoco-ext-stats", None),
-        capability("statusbar", "colmugx/posoco-ext-statusbar", None),
-        capability("subagent", "colmugx/posoco-ext-subagent", None),
-        capability("kind", "colmugx/posoco-ext-kind", None),
-        capability("subagent_kit", "colmugx/posoco-kit-subagent", None),
-      ]
+      ])
+      if host == "js" {
+        entries.push(capability("board", "colmugx/posoco-ext-board", None))
+      }
+      entries
+    }
     "acp" =>
       [
         capability("ext_acp", "colmugx/posoco-ext-acp", None),
@@ -224,5 +225,25 @@ test "roster: PStack is a standard capability on every surface" {
       cetas_capability_package(host, "pstack"),
       Some("colmugx/posoco-ext-pstack"),
     )
+  }
+}
+
+///|
+test "roster: only the Go and JS terminal surfaces compose subagents" {
+  for
+    (key, package_path) in [
+      ("subagent", "colmugx/posoco-ext-subagent"),
+      ("kind", "colmugx/posoco-ext-kind"),
+      ("subagent_kit", "colmugx/posoco-kit-subagent"),
+    ] {
+    for host in cetas_roster_hosts() {
+      let expected = if host == "native" || host == "js" {
+        Some(package_path)
+      } else {
+        None
+      }
+      assert_eq(cetas_capability_package(host, key), expected)
+      assert_false(cetas_recipe_keys(host).contains(key))
+    }
   }
 }

@@ -2045,10 +2045,11 @@ pub fn cetas_js_runtime_create_agent(
               approval=child_approval,
               ui=Some(ui as &@posoco.UiPort),
               observers=subagent_observers,
-              context_fs~,
-              feature_fs=context_fs,
-              cwd=runtime.config.cwd,
-              home=runtime.config.home,
+              ctx={
+                fs: context_fs,
+                cwd: runtime.config.cwd,
+                home: runtime.config.home,
+              },
               host_group=Some(group),
             )
             exts.push(subagents.extension)

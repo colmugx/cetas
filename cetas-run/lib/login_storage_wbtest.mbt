@@ -102,7 +102,7 @@ impl @workspace.WorkspaceFs for LoginWriteFailureFs with fn mkdir(
   recursive~,
 ) {
   ignore(recursive)
-  self.inner.dirs.add(path)
+  self.inner.dirs.insert(path)
 }
 
 ///|

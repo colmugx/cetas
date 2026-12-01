@@ -1,5 +1,5 @@
 ///|
-/// Host-glue adapter between the two question extensions: implements the
+/// Cetas adapter between the two question extensions: implements the
 /// ask-question extension's endpoint contract by delegating to the subagent
 /// extension's parent channel. This file is the ONLY place the two meet —
 /// the extensions themselves never import each other.
@@ -13,7 +13,7 @@ priv struct CetasParentQuestionEndpoint {
 }
 
 ///|
-fn CetasParentQuestionEndpoint::CetasParentQuestionEndpoint(
+fn CetasParentQuestionEndpoint::new(
   channel~ : @subagent.ParentQuestionChannel,
   child_session~ : String,
 ) -> CetasParentQuestionEndpoint {
@@ -45,6 +45,7 @@ impl @askquestion.QuestionEndpoint for CetasParentQuestionEndpoint with fn reque
   audience~ : String,
   req~ : @posoco.UiRequest,
 ) -> @posoco.UiResponse raise @askquestion.QuestionError {
+  // The parent channel has one answerer, regardless of the audience token.
   let _ = audience
   @askquestion.QuestionEndpoint::request(self, origin_call~, req~)
 }

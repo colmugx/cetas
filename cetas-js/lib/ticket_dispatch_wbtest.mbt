@@ -1179,6 +1179,8 @@ async test "ticket resume continues the durable child session" {
   )
   board_scope(async fn(lifetime, group) {
     let fs = @workspace.JsWorkspaceFs()
+    let context_text = "This project context must not be injected into Board children."
+    fs.write_file(directory + "/AGENTS.md", context_text)
     let ctx : @cetas_core.HostContext = { fs, cwd: directory, home: directory, }
     let board = @board.BoardWorkflows(
       directory~,
@@ -1188,15 +1190,18 @@ async test "ticket resume continues the durable child session" {
       policy=@board.BoardWorkflowPolicy(enabled=true),
     )
     defer ignore(@async.protect_from_cancel(() => board.shutdown()))
-    let tickets = BoardWorkHost::BoardWorkHost(
-      board~,
-      manager=Providers(router),
-      parent_mode=() => @permission.ReadOnly,
-      approval=None,
-      ctx~,
-      group~,
-      session_root=Some(directory + "/ticket-sessions"),
-    )
+    let make_tickets = () => {
+      BoardWorkHost::BoardWorkHost(
+        board~,
+        manager=Providers(router),
+        parent_mode=() => @permission.ReadOnly,
+        approval=None,
+        ctx~,
+        group~,
+        session_root=Some(directory + "/ticket-sessions"),
+      )
+    }
+    let tickets = make_tickets()
     let create : Json = {
       "id": "task-1",
       "title": "Resume durable work",
@@ -1229,20 +1234,38 @@ async test "ticket resume continues the durable child session" {
       Ok(_) => ()
       Err(error) => fail("could not park the ticket: " + error)
     }
-    tickets.dismiss("task-1")
-    tickets.reconcile_interrupted() catch {
+    let reopened = make_tickets()
+    reopened.reconcile_interrupted() catch {
       error => fail(error.to_string())
     }
-    assert_true(tickets.state_json().stringify().contains("interrupted"))
-    match tickets.resume_ticket("task-1") {
+    assert_true(reopened.state_json().stringify().contains("interrupted"))
+    match reopened.resume_ticket("task-1") {
       Ok(_) => ()
       Err(error) => fail("ticket resume failed: " + error)
     }
     assert_eq(wait_ticket_stage(board, "task-1", "review"), "review")
     // The durable session ids are stable per ticket role; resume continues the
     // recorded sessions instead of minting new ones.
-    assert_eq(ticket_run_session(tickets, "task-1"), first_session)
-    assert_true(tickets.state_json().stringify().contains("resumed result"))
+    assert_eq(ticket_run_session(reopened, "task-1"), first_session)
+    assert_true(reopened.state_json().stringify().contains("resumed result"))
+    assert_eq(model.received_messages.length(), 6)
+    for (i, messages) in model.received_messages.iter2() {
+      assert_false(
+        messages.any(message => {
+          message_to_json(message).stringify().contains(context_text)
+        }),
+      )
+      // Resuming reuses RD and SET. Their follow-up TE run is a fresh
+      // verification, not a resume from the earlier Review.
+      if i == 3 || i == 4 {
+        assert_true(
+          messages.any(message => {
+            message is @posoco.Message::AssistantMessage(..) &&
+            message_to_json(message).stringify().contains("first durable")
+          }),
+        )
+      }
+    }
   })
 }
 
@@ -1838,15 +1861,7 @@ async test "ticket report tools appear only for children with a report endpoint"
     slots=[subagent_test_slot("test/report-face", model)],
     default_slot_id="test/report-face",
   )
-  let fs = @workspace.JsWorkspaceFs()
-  let plain = CetasChildComposer::CetasChildComposer(
-    parent_manager=Providers(router),
-    parent_mode=fn() { @permission.ReadOnly },
-    context_fs=fs,
-    feature_fs=fs,
-    cwd=".",
-    home=".",
-  )
+  let plain = subagent_test_composer(router)
   let plain_child = @subagent.ChildComposer::compose(
     plain,
     subagent_test_spec("test/report-face", Some(["read"])),
@@ -1860,15 +1875,10 @@ async test "ticket report tools appear only for children with a report endpoint"
   assert_eq(plain_names, ["read"])
   // The ticket face exists only because the host injected an endpoint.
   let endpoint = TicketTestReportEndpoint::TicketTestReportEndpoint()
-  let reporting = CetasChildComposer::CetasChildComposer(
-    parent_manager=Providers(router),
-    parent_mode=fn() { @permission.ReadOnly },
-    reporting=Some(endpoint as &TicketReportEndpoint),
-    context_fs=fs,
-    feature_fs=fs,
-    cwd=".",
-    home=".",
-  )
+  let reporting = subagent_test_composer(router, extra_exts=[
+    TicketReportTools(endpoint=endpoint as &TicketReportEndpoint)
+    as &@posoco.Extension,
+  ])
   let reporting_child = @subagent.ChildComposer::compose(reporting, {
     ..subagent_test_spec("test/report-face", Some(["read"])),
     session_id: "subagent-reporting",

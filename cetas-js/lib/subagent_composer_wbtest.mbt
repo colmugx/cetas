@@ -1,7 +1,4 @@
 ///|
-extend CetasChildSessionStore with @posoco.SessionPort::{save}
-
-///|
 fn subagent_test_slot(
   id : String,
   model : &@posoco.ModelPort,
@@ -16,15 +13,18 @@ fn subagent_test_slot(
 }
 
 ///|
-fn subagent_test_composer(router : @llm.RouterModelPort) -> CetasChildComposer {
+fn subagent_test_composer(
+  router : @llm.RouterModelPort,
+  parent_mode~ : () -> @permission.PermissionMode = () => @permission.ReadOnly,
+  root~ : String = ".",
+  extra_exts~ : Array[&@posoco.Extension] = [],
+) -> @cetas_core.CetasChildComposer {
   let fs = @workspace.JsWorkspaceFs()
-  CetasChildComposer(
+  build_cetas_child_composer(
     parent_manager=Providers(router),
-    parent_mode=fn() { @permission.ReadOnly },
-    context_fs=fs,
-    feature_fs=fs,
-    cwd=".",
-    home=".",
+    parent_mode~,
+    ctx={ fs, cwd: root, home: root, },
+    extra_exts~,
   )
 }
 
@@ -58,11 +58,16 @@ async test "subagent child sees only requested core tools and never agent" {
     slots=[subagent_test_slot("test/a", model as &@posoco.ModelPort)],
     default_slot_id="test/a",
   )
-  let composer = subagent_test_composer(router)
-  let child = @subagent.ChildComposer::compose(
-    composer,
-    subagent_test_spec("test/a", Some(["read", "glob", "grep"])),
-  )
+  let directory = @board_fixtures.temporary_directory()
+  defer @board_fixtures.cleanup(directory)
+  let fs = @workspace.JsWorkspaceFs()
+  let context_text = "Include the requested subagent context fixture."
+  fs.write_file(directory + "/AGENTS.md", context_text)
+  let composer = subagent_test_composer(router, root=directory)
+  let child = @subagent.ChildComposer::compose(composer, {
+    ..subagent_test_spec("test/a", Some(["read", "glob", "grep"])),
+    context_files: true,
+  })
   ignore(
     child.run_scoped(async fn(agent) {
       agent.run_turn(@tk.tk_user_msg("go"), "subagent-test")
@@ -70,6 +75,11 @@ async test "subagent child sees only requested core tools and never agent" {
   )
 
   assert_eq(model.received_tools.length(), 1)
+  assert_true(
+    model.received_messages[0].any(message => {
+      message_to_json(message).stringify().contains(context_text)
+    }),
+  )
   let names = model.received_tools[0].map(fn(def) { def.name.to_string() })
   assert_eq(names, ["read", "glob", "grep"])
   assert_false(names.contains("subagent"))
@@ -132,10 +142,7 @@ async test "cetas-js owns the subagent tool at the host boundary" {
   let surface = build_cetas_subagents(
     parent_manager=Providers(router),
     parent_mode=fn() { @permission.ReadOnly },
-    context_fs=fs,
-    feature_fs=fs,
-    cwd=".",
-    home=".",
+    ctx={ fs, cwd: ".", home: ".", },
   )
   let names : Array[String] = []
   for provider in surface.extension.manifest().tools {
@@ -155,40 +162,26 @@ test "resolve_child_mode applies the live parent posture" {
   ) catch {
     _ => abort("test router composition failed")
   }
-  let fs = @workspace.JsWorkspaceFs()
-  let yolo_parent = CetasChildComposer(
-    parent_manager=Providers(router),
-    parent_mode=fn() { @permission.Yolo },
-    context_fs=fs,
-    feature_fs=fs,
-    cwd=".",
-    home=".",
-  )
+  let mut mode = @permission.Yolo
+  let child = subagent_test_composer(router, parent_mode=() => mode)
   assert_eq(
-    yolo_parent.resolve_child_mode(@permission.WorkspaceWrite),
+    child.resolve_child_mode(@permission.WorkspaceWrite),
     @permission.Yolo,
   )
   assert_eq(
-    yolo_parent.resolve_child_mode(@permission.ReadOnly),
+    child.resolve_child_mode(@permission.ReadOnly),
     @permission.ReadOnly,
   )
-  let write_parent = CetasChildComposer(
-    parent_manager=Providers(router),
-    parent_mode=fn() { @permission.WorkspaceWrite },
-    context_fs=fs,
-    feature_fs=fs,
-    cwd=".",
-    home=".",
-  )
+  mode = @permission.WorkspaceWrite
   assert_eq(
-    write_parent.resolve_child_mode(@permission.WorkspaceWrite),
+    child.resolve_child_mode(@permission.WorkspaceWrite),
     @permission.WorkspaceWrite,
   )
 }
 
 ///|
 test "subagent settings accepts UTF-8 BOM and CRLF" {
-  let (config, kinds) = subagent_settings_from_json(
+  let (config, kinds) = @cetas_core.subagent_settings_from_json(
     "\uFEFF{\r\n\"subagent\": {\"default_model\": \"test/model\"}\r\n}",
   )
   assert_eq(config.default_model, Some("test/model"))
@@ -203,9 +196,9 @@ test "subagent settings still rejects malformed BOM JSON and invalid schemas" {
       ("\uFEFF[]", "must be an object"),
       ("\uFEFF{\"subagent\":42}", "settings.subagent:"),
     ] {
-    try subagent_settings_from_json(text) catch {
+    try @cetas_core.subagent_settings_from_json(text) catch {
       error => {
-        assert_true(error.to_string().contains("cetas-js.subagent"))
+        assert_true(error.to_string().contains("cetas.subagent"))
         assert_true(error.to_string().contains(expected))
       }
     } noraise {
@@ -215,21 +208,30 @@ test "subagent settings still rejects malformed BOM JSON and invalid schemas" {
 }
 
 ///|
+fn subagent_test_durable_store(
+  root : String,
+) -> @cetas_core.CetasChildSessionStore {
+  @cetas_core.CetasChildSessionStore::new(
+    durable=Some(@fs_session.JsonlSessionStore(root) as &@posoco.SessionPort),
+  )
+}
+
+///|
 async test "durable child session store survives a new store instance and clears" {
   let directory = @board_fixtures.temporary_directory()
   defer @board_fixtures.cleanup(directory)
   let root = directory + "/sessions"
   let id = "ticket-durable"
-  let store = CetasChildSessionStore::with_root(root)
+  let store = subagent_test_durable_store(root)
   let session : @posoco.Session = {
     messages: [@tk.tk_user_msg("hello")],
     metadata: Map::from_array([("ticket", Json::string("t1"))]),
   }
-  store.save(id, session) catch {
+  @posoco.SessionPort::save(store, id, session) catch {
     error => fail("durable save failed: " + error.to_string())
   }
-  let reopened = CetasChildSessionStore::with_root(root)
-  let loaded = reopened.load(id) catch {
+  let reopened = subagent_test_durable_store(root)
+  let loaded = @posoco.SessionPort::load(reopened, id) catch {
     error => fail("durable load failed: " + error.to_string())
   }
   assert_eq(loaded.messages.length(), 1)
@@ -237,10 +239,11 @@ async test "durable child session store survives a new store instance and clears
   reopened.clear_session(id) catch {
     error => fail("durable clear failed: " + error.to_string())
   }
-  let cleared = reopened.load(id) catch {
+  let cleared = @posoco.SessionPort::load(reopened, id) catch {
     error => fail("durable reload failed: " + error.to_string())
   }
   assert_eq(cleared.messages.length(), 0)
+  assert_eq(cleared.metadata, session.metadata)
 }
 
 ///|
@@ -248,8 +251,8 @@ async test "child checkpoints append messages and persist metadata together" {
   let directory = @board_fixtures.temporary_directory()
   defer @board_fixtures.cleanup(directory)
   let root = directory + "/sessions"
-  let durable = CetasChildSessionStore::with_root(root)
-  let memory = CetasChildSessionStore()
+  let durable = subagent_test_durable_store(root)
+  let memory = @cetas_core.CetasChildSessionStore::new()
   let id = "ticket-checkpoint"
   let first = @tk.tk_user_msg("first")
   let second = @tk.tk_user_msg("second")
@@ -262,8 +265,8 @@ async test "child checkpoints append messages and persist metadata together" {
     })
     port.checkpoint(id, { from_index: 1, messages: [second], metadata: None, })
   }
-  for store in [CetasChildSessionStore::with_root(root), memory] {
-    let loaded = store.load(id)
+  for store in [subagent_test_durable_store(root), memory] {
+    let loaded = @posoco.SessionPort::load(store, id)
     assert_eq(loaded.messages, [first, second])
     assert_eq(loaded.metadata.get("ticket"), Some(Json::string("t1")))
     let port : &@posoco.SessionPort = store
@@ -272,7 +275,7 @@ async test "child checkpoints append messages and persist metadata together" {
       messages: [],
       metadata: Some(Map([])),
     })
-    let updated = store.load(id)
+    let updated = @posoco.SessionPort::load(store, id)
     assert_eq(updated.messages, [first, second])
     assert_eq(updated.metadata.get("ticket"), None)
   }
@@ -285,7 +288,7 @@ async test "peer delegate runs a read-only child and bounds the summary" {
     builder.write_string("0123456789")
   }
   let long_summary = builder.to_string()
-  assert_true(long_summary.length() > PEER_DELEGATE_MAX_OUTPUT)
+  assert_true(long_summary.length() > @cetas_core.PEER_DELEGATE_MAX_OUTPUT)
   let model = @tk.ScriptedModel([
     @tk.ScriptedModelStep::Respond(@tk.tk_stop_response(long_summary)),
   ])
@@ -293,16 +296,17 @@ async test "peer delegate runs a read-only child and bounds the summary" {
     slots=[subagent_test_slot("test/a", model as &@posoco.ModelPort)],
     default_slot_id="test/a",
   )
-  let delegate = CetasPeerDelegate::{
-    composer: subagent_test_composer(router) as &@subagent.ChildComposer,
-    slot: "test/a",
-    counter: 0,
-  }
-  let result = delegate.run("summarize the workspace", 5000)
+  let fs = @workspace.JsWorkspaceFs()
+  let surface = build_cetas_subagents(
+    parent_manager=Providers(router),
+    parent_mode=() => @permission.ReadOnly,
+    ctx={ fs, cwd: ".", home: ".", },
+  )
+  let result = surface.delegate.run("summarize the workspace", 5000)
   match result {
     Ok(text) => {
       assert_true(text.has_suffix("…(truncated)"))
-      assert_true(text.length() <= PEER_DELEGATE_MAX_OUTPUT + 32)
+      assert_true(text.length() <= @cetas_core.PEER_DELEGATE_MAX_OUTPUT + 32)
     }
     Err(reason) => fail("peer delegate failed: " + reason)
   }
