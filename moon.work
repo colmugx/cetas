@@ -46,6 +46,7 @@ members = [
   "./extension/posoco-ext-opencode-go",
   "./extension/posoco-ext-openrouter",
   "./extension/posoco-ext-permission",
+  "./extension/posoco-ext-peer",
   "./extension/posoco-ext-pi-adaptor",
   "./extension/posoco-ext-plan",
   "./extension/posoco-ext-pstack",
