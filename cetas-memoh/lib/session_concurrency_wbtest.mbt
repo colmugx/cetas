@@ -102,6 +102,9 @@ fn gate_host(
   MemohHost::{
     version: "test",
     cwd: "/",
+    fs,
+    home: "nonexistent-cetas-memoh-test",
+    refresh_jobs: [],
     catalogs: [catalog],
     model_metadata: @llm.ModelMetadata(),
     credential_store: @credentials.FileProviderCredentialStore(

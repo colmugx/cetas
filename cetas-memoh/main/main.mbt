@@ -102,6 +102,7 @@ async fn main {
       auth_methods: endpoint.auth_methods(),
       agent_info: Omitted,
     }
+    let refresh = group.spawn(() => host.refresh_model_lists())
     @acp.agent_serve_stdio_with_outbound(
       endpoint~,
       context_factory=channel => @acp.agent_context_over_channel(channel~),
@@ -109,6 +110,7 @@ async fn main {
         protocol=@acp.agent_protocol_state_new(config=protocol),
       ),
     )
+    refresh.cancel()
     host.shutdown()
   })
 }

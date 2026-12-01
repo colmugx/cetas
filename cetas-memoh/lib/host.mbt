@@ -7,6 +7,7 @@ priv struct MemohSession {
   memoh : @memoh.Memoh
   router : @llm.RouterModelPort
   agent : @posoco.Agent
+  mut context : @acp.AgentContext?
   mut in_flight : @async.Task[@posoco.TurnResult]?
   turn_lock : @async.Mutex
 }
@@ -103,6 +104,9 @@ fn memoh_system_prompt(tools_note : String) -> String {
 pub struct MemohHost {
   version : String
   cwd : String
+  priv fs : &@workspace.WorkspaceFs
+  priv home : String
+  priv refresh_jobs : Array[MemohRefreshJob]
   catalogs : Array[@llm.ProviderModelCatalog]
   model_metadata : @llm.ModelMetadata
   credential_store : @credentials.FileProviderCredentialStore
@@ -131,6 +135,9 @@ pub async fn MemohHost::MemohHost(
   {
     version,
     cwd,
+    fs,
+    home,
+    refresh_jobs: platform.refresh_jobs,
     catalogs: platform.catalogs,
     model_metadata: @llm.ModelMetadata(
       store=Some(MemohModelMetadataStore::{ fs, home, }),
@@ -216,15 +223,6 @@ async fn MemohHost::build_session(
   self : MemohHost,
   mcp_servers : @acp.ProtocolNullable[Array[@acp.McpServer]],
 ) -> Result[MemohSession, String] noraise {
-  let router = @llm.RouterModelPort::from_catalogs(
-    self.catalogs,
-    model_metadata=Some(self.model_metadata),
-    provider_credential_store=Some(self.credential_store),
-  ) catch {
-    error => return Err("model router composition failed: " + error.to_string())
-  }
-  let memoh = @memoh.Memoh()
-  let bridge = @ext_acp.AcpBridge(context_window=router_context_window(router))
   // Memoh opens two shapes of session on this runtime. A conversation always
   // carries the Memoh Tools HTTP gateway; a transient probe session (the
   // model/effort picker reads its options this way) carries no MCP
@@ -278,6 +276,24 @@ async fn MemohHost::build_session(
       return Err("built-in manual composition failed: " + message)
     }
   }
+  if !tools_note.is_empty() {
+    memoh_warn("cetas-memoh: degraded session: " + tools_diagnostic + "\n")
+  }
+  // Snapshot only after async setup; refresh updates registered sessions.
+  let router = @llm.RouterModelPort::from_catalogs(
+    self.catalogs,
+    model_metadata=Some(self.model_metadata),
+    provider_credential_store=Some(self.credential_store),
+  ) catch {
+    error => {
+      if mcp_tools is Some(value) {
+        close_failed_mcp_bridge(value)
+      }
+      return Err("model router composition failed: " + error.to_string())
+    }
+  }
+  let memoh = @memoh.Memoh()
+  let bridge = @ext_acp.AcpBridge(context_window=router_context_window(router))
   let ask = @askquestion.AskQuestionTools()
   let exts : Array[&@posoco.Extension] = [
     router as &@posoco.Extension,
@@ -309,9 +325,6 @@ async fn MemohHost::build_session(
     }
     None => ()
   }
-  if !tools_note.is_empty() {
-    memoh_warn("cetas-memoh: degraded session: " + tools_diagnostic + "\n")
-  }
   let config = @posoco.agent_config(
     temperature=Some(0.0),
     system_prompt=Some(memoh_system_prompt(tools_note)),
@@ -330,6 +343,7 @@ async fn MemohHost::build_session(
     memoh,
     router,
     agent,
+    context: None,
     in_flight: None,
     turn_lock: @async.Mutex::Mutex(),
   })
@@ -383,6 +397,7 @@ pub async fn MemohHost::handle_new_session(
     Err(message) =>
       raise @acp.HandlerError::Application(message="cetas-memoh: " + message)
   }
+  session.context = Some(context)
   session.bridge.attach(context~, session_id~)
   self.sessions[session_id] = session
   {
@@ -463,6 +478,7 @@ pub async fn MemohHost::handle_resume_session(
       }
     }
   }
+  session.context = Some(context)
   session.bridge.attach(context~, session_id=params.session_id)
   session.bridge.set_context_window(router_context_window(session.router))
   {
@@ -519,6 +535,7 @@ pub async fn MemohHost::handle_prompt(
       )
   }
 
+  session.context = Some(context)
   session.bridge.attach(context~, session_id=params.session_id)
   session.bridge.set_context_window(router_context_window(session.router))
   let decoded = @memoh.decode_memoh_prompt(params.prompt) catch {

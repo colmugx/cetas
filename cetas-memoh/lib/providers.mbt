@@ -11,6 +11,13 @@ pub(all) struct ProviderPlatform {
   catalogs : Array[@llm.ProviderModelCatalog]
   credential_store : @credentials.FileProviderCredentialStore
   issues : Array[ProviderIssue]
+  priv refresh_jobs : Array[MemohRefreshJob]
+}
+
+///|
+priv struct MemohRefreshJob {
+  factory : &@llm.RefreshableProviderFactory
+  source : @llm.ProviderConfigSource
 }
 
 ///|
@@ -33,9 +40,9 @@ fn valid_provider_id(id : String) -> Bool {
 }
 
 ///|
-fn static_provider_factories(
+fn memoh_builtin_provider_factories(
   ctx : @devkit.ExtContext,
-) -> Array[&@llm.ProviderFactory] {
+) -> Array[(&@llm.ProviderFactory, &@llm.RefreshableProviderFactory)] {
   let deepseek = @deepseek.DeepSeekProvider(ctx~)
   let kimi = @kimi.KimiProvider(ctx~)
   let openai = @openai.OpenAIProvider()
@@ -45,14 +52,14 @@ fn static_provider_factories(
   let zai = @zai.ZaiProvider(ctx~)
   let zai_coding_plan = @zai_coding_plan.ZaiCodingPlanProvider(ctx~)
   [
-    deepseek as &@llm.ProviderFactory,
-    kimi as &@llm.ProviderFactory,
-    openai as &@llm.ProviderFactory,
-    opencode as &@llm.ProviderFactory,
-    opencode_go as &@llm.ProviderFactory,
-    openrouter as &@llm.ProviderFactory,
-    zai as &@llm.ProviderFactory,
-    zai_coding_plan as &@llm.ProviderFactory,
+    (deepseek, deepseek),
+    (kimi, kimi),
+    (openai, openai),
+    (opencode, opencode),
+    (opencode_go, opencode_go),
+    (openrouter, openrouter),
+    (zai, zai),
+    (zai_coding_plan, zai_coding_plan),
   ]
 }
 
@@ -60,10 +67,12 @@ fn static_provider_factories(
 fn provider_factories(
   ctx : @devkit.ExtContext,
   settings : Map[String, Json],
+  builtins : Array[(&@llm.ProviderFactory, &@llm.RefreshableProviderFactory)],
 ) -> Array[&@llm.ProviderFactory] {
   let result : Array[&@llm.ProviderFactory] = []
   let claimed : Map[String, Unit] = Map::from_array([])
-  for factory in static_provider_factories(ctx) {
+  for pair in builtins {
+    let (factory, _) = pair
     claimed[factory.provider_id()] = ()
     result.push(factory)
   }
@@ -130,7 +139,20 @@ pub async fn build_provider_platform(
 ) -> ProviderPlatform raise @posoco.CompositionError {
   let settings = load_provider_settings(fs, home)
   let ctx = @devkit.ExtContext::default()
-  let factories = provider_factories(ctx, settings)
+  let builtins = memoh_builtin_provider_factories(ctx)
+  let factories = provider_factories(ctx, settings, builtins)
+  let cache = read_memoh_model_cache(fs, home) catch {
+    error => {
+      memoh_warn(
+        "cetas-memoh: model_lists.json read failed: " + error.to_string() + "\n",
+      )
+      Map::from_array([])
+    }
+  }
+  let refresh_factories = Map::from_array(
+    builtins.map(pair => (pair.0.provider_id(), pair.1)),
+  )
+  let refresh_jobs : Array[MemohRefreshJob] = []
   let store = @credentials.FileProviderCredentialStore(
     fs,
     credentials_path(home),
@@ -157,7 +179,11 @@ pub async fn build_provider_platform(
       settings=provider_settings,
       provider_credential=credential,
       credential_store=Some(store),
+      cached_models=cache.get(provider_id),
     )
+    if refresh_factories.get(provider_id) is Some(refresh_factory) {
+      refresh_jobs.push({ factory: refresh_factory, source, })
+    }
     let built : Result[@llm.ProviderBuildResult, Error] = Ok(
       factory.build(source),
     ) catch {
@@ -179,5 +205,5 @@ pub async fn build_provider_platform(
         credentials_path(home),
     )
   }
-  { catalogs, credential_store: store, issues, }
+  { catalogs, credential_store: store, issues, refresh_jobs, }
 }

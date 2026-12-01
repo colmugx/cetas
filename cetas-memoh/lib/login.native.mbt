@@ -32,10 +32,9 @@ fn memoh_api_key_factories(
     @zai.ZaiProvider(ctx~),
     @zai_coding_plan.ZaiCodingPlanProvider(ctx~),
   ]
+  let builtins = memoh_builtin_provider_factories(ctx)
   for id, _ in settings {
-    if !static_provider_factories(ctx).any(fn(factory) {
-        factory.provider_id() == id
-      }) {
+    if !builtins.any(fn(pair) { pair.0.provider_id() == id }) {
       keys.push(@custom.CustomProvider(id, ctx~))
     }
   }
@@ -116,9 +115,7 @@ async fn memoh_device_id(
 }
 
 ///|
-/// Credential commit is the only durable mutation during login. A provider
-/// can authenticate successfully yet still need non-secret model settings;
-/// unlike setup, login does not require a runnable model to save auth.
+/// Model discovery is not a prerequisite for saving a valid credential.
 pub async fn run_memoh_login(home~ : String, provider~ : String = "") -> Unit {
   let fs = @workspace.NativeWorkspaceFs()
   let settings = load_provider_settings(fs, home)
@@ -174,6 +171,17 @@ pub async fn run_memoh_login(home~ : String, provider~ : String = "") -> Unit {
             "Authentication completed, but credentials could not be saved",
           )
       }
+      warm_memoh_model_cache(
+        fs,
+        home,
+        memoh_builtin_provider_factories(ctx).map(pair => pair.1),
+        login.provider,
+        @llm.ProviderConfigSource::ProviderConfigSource(
+          settings=settings.get(login.provider),
+          provider_credential=Some(login.credential),
+          credential_store=Some(store),
+        ),
+      )
       @stdio.stderr.write(
         @utf8.encode(
           "cetas-memoh: authentication saved for " +
