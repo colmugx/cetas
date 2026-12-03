@@ -81,6 +81,9 @@ func ReadPreference(home string) (string, error) {
 	if !ok {
 		return "", nil
 	}
+	if string(rawLocale) == "null" {
+		return "", errors.New("settings.ui.locale must be a string")
+	}
 	var preference string
 	if err := json.Unmarshal(rawLocale, &preference); err != nil {
 		return "", fmt.Errorf("settings.ui.locale: %w", err)
@@ -98,21 +101,24 @@ func ReadPreference(home string) (string, error) {
 // Resolve consumes --lang without changing the flags used by the composition root.
 func Resolve(args []string, getenv func(string) string, home string) (locale string, remaining []string, err error) {
 	var flag string
+	var flagSet bool
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--lang":
-			if i+1 == len(args) {
+			if i+1 == len(args) || args[i+1] == "" {
 				return "", nil, errors.New("--lang requires en-US or zh-CN")
 			}
 			i++
 			flag = args[i]
+			flagSet = true
 		case strings.HasPrefix(args[i], "--lang="):
 			flag = strings.TrimPrefix(args[i], "--lang=")
+			flagSet = true
 		default:
 			remaining = append(remaining, args[i])
 		}
 	}
-	if flag != "" && flag != "auto" {
+	if flagSet && flag != "auto" {
 		if locale = Normalize(flag); locale == "" {
 			return "", nil, fmt.Errorf("unsupported --lang: %q", flag)
 		}
