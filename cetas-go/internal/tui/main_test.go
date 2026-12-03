@@ -379,3 +379,44 @@ func TestOAuthCompletionSurvivesSessionSwitch(t *testing.T) {
 		t.Fatalf("global auth cancellation lost after session switch: %q %q", m.authID, m.status)
 	}
 }
+
+// credentialsHost records the harness command and arguments the TUI sends.
+type credentialsHost struct {
+	testHost
+	command string
+	args    map[string]any
+}
+
+func (h *credentialsHost) Request(_ context.Context, command string, args any) (json.RawMessage, error) {
+	h.command = command
+	if fields, ok := args.(map[string]any); ok {
+		h.args = fields
+	}
+	return json.RawMessage("{}"), nil
+}
+
+func TestCredentialsCommandCarriesOptionalBackend(t *testing.T) {
+	// Bare `/credentials` opens the selector: the shared command decides which
+	// choices exist, so the host forwards no invented default.
+	bare := &credentialsHost{}
+	m := newModel()
+	m.host = bare
+	result, ok := m.command("/credentials")().(commandResult)
+	if !ok || result.name != "credentials" || bare.command != "credentials" {
+		t.Fatalf("bare /credentials must open the selector: %#v", result)
+	}
+	if _, present := bare.args["backend"]; present {
+		t.Fatalf("bare /credentials must send no backend: %#v", bare.args)
+	}
+
+	explicit := &credentialsHost{}
+	m = newModel()
+	m.host = explicit
+	result, ok = m.command("/credentials keychain")().(commandResult)
+	if !ok || result.name != "credentials" || explicit.command != "credentials" {
+		t.Fatalf("/credentials keychain must invoke the command: %#v", result)
+	}
+	if explicit.args["backend"] != "keychain" {
+		t.Fatalf("explicit backend missing from request: %#v", explicit.args)
+	}
+}

@@ -210,6 +210,9 @@ export class CetasApplication<AgentHandle = unknown> {
    */
   private abortWatchdog: ReturnType<typeof setTimeout> | undefined;
   private activeCommand: Promise<string> | undefined;
+  /** Id of the command behind `activeCommand`, so the credential switch can
+   * recognise its own occupancy instead of refusing itself. */
+  private activeCommandId: string | undefined;
   private managerSwitching = false;
   private selectedManager: ModelManagerChoice = "providers";
   private agentGeneration = 0;
@@ -1958,10 +1961,14 @@ export class CetasApplication<AgentHandle = unknown> {
       this.invokeCommandInternal(id, argsJson),
     );
     this.activeCommand = commandPromise;
+    this.activeCommandId = id;
     try {
       return await commandPromise;
     } finally {
-      if (this.activeCommand === commandPromise) this.activeCommand = undefined;
+      if (this.activeCommand === commandPromise) {
+        this.activeCommand = undefined;
+        this.activeCommandId = undefined;
+      }
       this.cancellation.reset();
       // A command (compact included) can free the delivery slot.
       this.pumpMessageQueue();
@@ -2078,13 +2085,7 @@ export class CetasApplication<AgentHandle = unknown> {
     if (id === "credentials") {
       // A storage-backend choice needs no composed provider: the terminal must
       // be able to move away from an unusable backend before the first login.
-      const bridge = this.options.bridge as {
-        invokeCredentials?: (
-          argsJson: string,
-          callbacks: AgentCallbacks,
-          beforeSave: () => Promise<string>,
-        ) => Promise<string>;
-      };
+      const bridge = this.options.bridge;
       if (bridge.invokeCredentials === undefined) {
         throw new CetasApplicationError("bridge_failure", "bridge does not support credential storage commands");
       }
@@ -2095,7 +2096,7 @@ export class CetasApplication<AgentHandle = unknown> {
         const idle =
           !this.operations.busy &&
           !this.operations.compactPending &&
-          this.activeCommand === undefined &&
+          (this.activeCommand === undefined || this.activeCommandId === "credentials") &&
           this.startPromise === undefined &&
           this.state !== "shutting_down";
         return idle ? "ready" : "busy";

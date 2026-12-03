@@ -239,6 +239,18 @@ export interface CetasAgentBridge<AgentHandle = unknown> {
     method?: string,
   ): Promise<string>;
   /**
+   * `/credentials`: choose where provider credentials are stored. Works with
+   * no composed Agent, so a backend that cannot run on this machine is
+   * recoverable before the first login. `beforeSave` is the host's admission
+   * check — it resolves `"ready"` only while no turn or command owns the
+   * credential store, and the backend write happens only when it does.
+   */
+  invokeCredentials?(
+    argsJson: string,
+    callbacks: AgentCallbacks,
+    beforeSave: () => Promise<string>,
+  ): Promise<string>;
+  /**
    * Run one user turn on the long-lived Agent handle.
    *
    * Inline image attachments ride the MoonBit bridge's wire form

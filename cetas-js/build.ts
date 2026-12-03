@@ -129,6 +129,7 @@ const keychainAssetVariant = (file: string): BunPlugin => ({
   },
 });
 const nodeKeychainAsset = keychainAssetVariant("src/app/keychain-asset.node.ts");
+const bunKeychainAsset = keychainAssetVariant("src/app/keychain-asset.bun.ts");
 const unsupportedKeychainAsset = keychainAssetVariant("src/app/keychain-asset.none.ts");
 
 const MOONBIT_DTS = {
@@ -269,9 +270,9 @@ for (const name of selected.filter((n) => osFor(n) === os)) {
         mode: "release",
         dts: MOONBIT_DTS,
       }),
-      ...(osFor(name) === "unix" && process.platform === "darwin"
-        ? []
-        : [unsupportedKeychainAsset]),
+      process.platform === "darwin" && name.startsWith("darwin")
+        ? bunKeychainAsset
+        : unsupportedKeychainAsset,
     ],
     // A shipped CLI must not load the customer's bunfig preloads (or this
     // repository's development MoonBit plugin) before its own entry point.

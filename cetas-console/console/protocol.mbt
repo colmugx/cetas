@@ -369,7 +369,6 @@ fn ConsoleObserver::emit(
   extra~ : Array[(String, Json)] = [],
   broadcast~ : Bool = true,
 ) -> Unit {
-  println("CETAS-PROBE emit \{event_type} broadcast=\{broadcast}")
   self.hub.emit(self.session_id, self.turn_id, event_type, extra~, broadcast~)
 }
 
@@ -702,9 +701,6 @@ impl @posoco.Observer for ConsoleObserver with fn on_event(
     // stays off the Web wire transcript, like the other native-only
     // projections.
     @posoco.TurnEvent::MessageApplied(command_id~, delivery~) => {
-      println(
-        "CETAS-PROBE message.applied cmd=\{command_id} native_ui=\{self.native_ui}",
-      )
       self.emit(
         "message.applied",
         extra=[
@@ -715,9 +711,6 @@ impl @posoco.Observer for ConsoleObserver with fn on_event(
       )
     }
     @posoco.TurnEvent::MessageUndelivered(command_id~, delivery~, reason~) => {
-      println(
-        "CETAS-PROBE message.undelivered cmd=\{command_id} reason=\{reason} native_ui=\{self.native_ui}",
-      )
       self.emit(
         "message.undelivered",
         extra=[

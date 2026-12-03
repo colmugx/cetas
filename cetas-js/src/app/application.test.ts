@@ -74,6 +74,29 @@ function bridgeFor(
   };
 }
 
+/** Bridge that records the `/credentials` admission answer it was given. */
+function credentialsBridge(counters: {
+  created: number;
+  runs: number;
+  shutdowns: number;
+}): CetasAgentBridge<{ id: string }> & {
+  admissions: string[];
+} {
+  const admissions: string[] = [];
+  return {
+    ...bridgeFor({ providers: [], oauthProviders: [] }, counters),
+    admissions,
+    invokeCredentials: async (
+      argsJson: string,
+      _callbacks: AgentCallbacks,
+      beforeSave: () => Promise<string>,
+    ) => {
+      admissions.push(await beforeSave());
+      return JSON.stringify({ type: "success", feedback: argsJson });
+    },
+  };
+}
+
 /** Bounded poll for a host-side state transition driven by the queue pump. */
 async function waitFor(predicate: () => boolean, label = "condition"): Promise<void> {
   for (let attempt = 0; attempt < 500; attempt += 1) {
@@ -95,9 +118,34 @@ describe("CetasApplication", () => {
 
     expect((await app.start()).state).toBe("needs_setup");
     expect(counters.created).toBe(0);
-    expect(app.listCommands().map((item) => item.id)).toEqual(["model", "login"]);
+    // `/credentials` is Agent-free by design: the terminal must be able to
+    // leave an unusable backend before the first login.
+    expect(app.listCommands().map((item) => item.id)).toEqual([
+      "model",
+      "login",
+      "credentials",
+    ]);
     expect(await app.invokeCommand("model")).toContain('"code":"not_ready"');
     await expect(app.runTurn("hello")).rejects.toBeInstanceOf(CetasApplicationError);
+  });
+
+  test("invokes /credentials without an Agent and admits the switch only when idle", async () => {
+    const counters = { created: 0, runs: 0, shutdowns: 0 };
+    const bridge = credentialsBridge(counters);
+    const app = new CetasApplication({
+      bridge,
+      config,
+      callbacks,
+      initialSessionId: "session-1",
+    });
+
+    expect((await app.start()).state).toBe("needs_setup");
+    // A backend choice needs no provider, so the Agent-free path must reach
+    // the bridge instead of answering `not_ready`.
+    expect(await app.invokeCommand("credentials", '{"backend":"file"}')).toContain(
+      '"type":"success"',
+    );
+    expect(bridge.admissions).toEqual(["ready"]);
   });
 
   test("composes one Agent after capability discovery and reuses it across turns", async () => {

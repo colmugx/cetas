@@ -1,14 +1,10 @@
 /**
- * Keychain addon location for the Bun builds.
- *
- * `with { type: "file" }` makes Bun embed the Mach-O addon in a compiled
- * single-file executable and hand back a `/$bunfs/...` path. The Node/npm
- * bundle swaps this module for `keychain-asset.node.ts` at build time, since
- * a Node bundle must ship the addon next to `dist/cetas.js` instead.
+ * Keychain addon location for development runs (`bun host.ts`, `bun test`).
+ * Bundled builds resolve a different variant: the compiled Bun executable
+ * embeds the addon, and the npm bundle ships it next to `dist/cetas.js`.
  */
-// @ts-expect-error - Bun's file import attribute has no TypeScript form.
-import addonPath from "../../native/cetas-keychain.node" with { type: "file" };
+import { join } from "node:path";
 
 export function keychainAddonPath(): string | null {
-  return addonPath as string;
+  return join(import.meta.dir, "..", "..", "native", "cetas-keychain.node");
 }
