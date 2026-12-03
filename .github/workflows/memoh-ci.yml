@@ -6,16 +6,22 @@ on:
     branches: [main]
     paths:
       - "cetas-memoh/**"
+      - "cetas-bootstrap/**"
+      - "cetas-run/**"
       - "extension"
       - "moon.work"
+      - "cetas-*/moon.mod"
       - ".github/workflows/memoh-ci.yml"
       - ".github/workflows/memoh-release.yml"
       - ".github/workflows/memoh-live-e2e.yml"
   pull_request:
     paths:
       - "cetas-memoh/**"
+      - "cetas-bootstrap/**"
+      - "cetas-run/**"
       - "extension"
       - "moon.work"
+      - "cetas-*/moon.mod"
       - ".github/workflows/memoh-ci.yml"
       - ".github/workflows/memoh-release.yml"
       - ".github/workflows/memoh-live-e2e.yml"
