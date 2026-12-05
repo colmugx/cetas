@@ -161,3 +161,19 @@ test "subscriber can cancel itself during event delivery" {
   assert_eq(second.length(), 2)
   hub.unsubscribe(b)
 }
+
+///|
+test "EventHub::emit delivers to session-filtered subscribers without re-parsing" {
+  let hub = EventHub::new()
+  let s1_frames : Array[String] = []
+  let s2_frames : Array[String] = []
+  let sub1 = hub.subscribe(fn(frame) { s1_frames.push(frame) })
+  let sub2 = hub.subscribe(fn(frame) { s2_frames.push(frame) })
+  hub.filter_session(sub1, "sess-1")
+  hub.filter_session(sub2, "sess-2")
+  hub.emit("sess-1", "t-1", "assistant.text_delta", extra=[
+    ("delta", Json::string("hi")),
+  ])
+  inspect(s1_frames.length(), content="1")
+  inspect(s2_frames.length(), content="0")
+}
