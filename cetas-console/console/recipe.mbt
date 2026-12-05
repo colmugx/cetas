@@ -209,8 +209,6 @@ async fn build_cetas_skills(
 }
 
 ///|
-
-///|
 async fn build_compiled_recipe_features(
   ctx~ : @cetas_core.HostContext,
   host_group~ : @async.TaskGroup? = None,
@@ -224,13 +222,12 @@ async fn build_compiled_recipe_features(
   let episodic : Array[&@posoco.Extension] = []
   let anchor = @devkit.WorkspaceAnchor::WorkspaceAnchor(ctx.cwd)
   let freshness = @devkit.FreshnessGuard::FreshnessGuard()
+  let forme = @forme.Forme::Forme(host_note=host_help_note)
 
   for key in names {
     match key {
       "forme" =>
-        exts.push(
-          @forme.Forme::Forme(host_note=host_help_note) as &@posoco.Extension,
-        )
+        exts.push(forme as &@posoco.Extension)
       "read" =>
         exts.push(
           @read.ReadTools(freshness~, anchor=Some(anchor), fs=Some(ctx.fs))
@@ -262,7 +259,7 @@ async fn build_compiled_recipe_features(
       "skills" => {
         let skills = build_cetas_skills(
           ctx~,
-          manuals=@forme.Forme::Forme().builtin_manual_skills(),
+          manuals=forme.builtin_manual_skills(),
         )
         match skills {
           Some(skills) => exts.push(skills)
