@@ -56,3 +56,9 @@ async test "run_prompt appends image blocks after the prompt text" {
   }
   assert_true(user_seen)
 }
+
+///|
+test "default_agent_config sets a bounded memory inbound timeout" {
+  let cfg = default_agent_config()
+  debug_inspect(cfg.memory_inbound_timeout_ms, content="Some(1500)")
+}
