@@ -695,7 +695,7 @@ impl @posoco.Observer for ConsoleObserver with fn on_event(
     // the envelope parked in the host forever instead of being retried. It
     // stays off the Web wire transcript, like the other native-only
     // projections.
-    @posoco.TurnEvent::MessageApplied(command_id~, delivery~) => {
+    @posoco.TurnEvent::MessageApplied(command_id~, delivery~) =>
       self.emit(
         "message.applied",
         extra=[
@@ -704,8 +704,7 @@ impl @posoco.Observer for ConsoleObserver with fn on_event(
         ],
         broadcast=self.native_ui,
       )
-    }
-    @posoco.TurnEvent::MessageUndelivered(command_id~, delivery~, reason~) => {
+    @posoco.TurnEvent::MessageUndelivered(command_id~, delivery~, reason~) =>
       self.emit(
         "message.undelivered",
         extra=[
@@ -715,7 +714,6 @@ impl @posoco.Observer for ConsoleObserver with fn on_event(
         ],
         broadcast=self.native_ui,
       )
-    }
     @posoco.TurnEvent::CompactStarted(trigger~) =>
       self.emit("compact.started", extra=[("trigger", Json::string(trigger))])
     @posoco.TurnEvent::CompactFinished(trigger~, mode~, final_session_id~, ..) =>

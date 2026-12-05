@@ -226,8 +226,7 @@ async fn build_compiled_recipe_features(
 
   for key in names {
     match key {
-      "forme" =>
-        exts.push(forme as &@posoco.Extension)
+      "forme" => exts.push(forme as &@posoco.Extension)
       "read" =>
         exts.push(
           @read.ReadTools(freshness~, anchor=Some(anchor), fs=Some(ctx.fs))

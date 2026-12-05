@@ -737,7 +737,7 @@ async fn build_workspace(
     warn~,
   )
   let first_session_id = @cetas_core.mint_session_id()
-  let zoo_cell : Ref[Json] = { val: Json::array([]) }
+  let zoo_cell : Ref[Json] = { val: Json::array([]), }
   let handle = compose_session_agent(
     fs,
     home,

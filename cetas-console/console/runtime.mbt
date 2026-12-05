@@ -584,7 +584,7 @@ async fn compose_session_agent(
   herdr_presence : Bool,
   credential_commands : Bool,
   session_id : String,
-  out_zoo? : Ref[Json]? = None,
+  out_zoo~ : Ref[Json]? = None,
 ) -> SessionHandle {
   let warn = async fn(text : String) noraise {
     if native_ui {
