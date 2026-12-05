@@ -32,6 +32,7 @@ export class StreamingUIController {
   private step: CurrentStep | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private dirty = false;
+  private lastFlushAt = 0;
   /**
    * True once ANY stream_chunk has been appended this turn. Stays true across
    * step boundaries (closeStep does not reset it) so that the post-hoc
@@ -183,6 +184,7 @@ export class StreamingUIController {
     }
     this.closeStep();
     this.dirty = false;
+    this.lastFlushAt = 0;
     this.streamedThisTurn = false;
   }
 
@@ -200,14 +202,23 @@ export class StreamingUIController {
 
   private scheduleFlush(): void {
     if (this.flushTimer) return;
+    const elapsed = Date.now() - this.lastFlushAt;
+    if (this.lastFlushAt === 0 || elapsed >= this.flushMs) {
+      // Leading-edge flush: first token and tokens arriving after an idle
+      // gap render immediately instead of waiting a full flushMs timer.
+      this.flushNow();
+      return;
+    }
+    const delay = Math.max(0, this.flushMs - elapsed);
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       this.flushNow();
-    }, this.flushMs);
+    }, delay);
   }
 
   private flushNow(): void {
     if (!this.dirty) return;
+    this.lastFlushAt = Date.now();
     const s = this.step;
     if (s) {
       if (s.thinking && s.thinkingText) {

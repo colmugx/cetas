@@ -185,11 +185,13 @@ pub fn default_agent_config(
   max_tool_rounds~ : Int32? = None,
   max_tool_depth~ : Int32? = Some(4),
   system_prompt~ : String? = None,
+  memory_inbound_timeout_ms~ : Int32? = Some(1500),
 ) -> @posoco.AgentConfig {
   @posoco.agent_config(
     max_tool_rounds~,
     max_tool_depth~,
     temperature=Some(0.0),
     system_prompt~,
+    memory_inbound_timeout_ms~,
   )
 }
