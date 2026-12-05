@@ -87,17 +87,12 @@ fn EventHub::filter_session(
 }
 
 ///|
-fn EventHub::deliver(self : EventHub, frame : String) -> Unit {
+fn EventHub::deliver(
+  self : EventHub,
+  frame : String,
+  event_session~ : String = "",
+) -> Unit {
   let targets : Array[(String) -> Unit] = []
-  let parsed = @json.parse(frame) catch { _ => Json::null() }
-  let event_session = match parsed {
-    Json::Object(fields) =>
-      match fields.get("session_id") {
-        Some(Json::String(id)) => id
-        _ => ""
-      }
-    _ => ""
-  }
   for id, subscriber in self.subscribers {
     let filter = self.subscriber_sessions.get(id).unwrap_or("")
     if filter == "" || event_session == "" || event_session == filter {
@@ -237,7 +232,7 @@ fn EventHub::emit(
     }
   }
   if broadcast {
-    self.deliver(framed.stringify())
+    self.deliver(framed.stringify(), event_session=session_id)
   }
 }
 
@@ -318,7 +313,7 @@ fn EventHub::emit_out_of_band(
     extra,
     cursor_advance=true,
   )
-  self.deliver(framed.stringify())
+  self.deliver(framed.stringify(), event_session=session_id)
 }
 
 ///|
