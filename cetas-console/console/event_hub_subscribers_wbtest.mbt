@@ -177,3 +177,21 @@ test "EventHub::emit delivers to session-filtered subscribers without re-parsing
   inspect(s1_frames.length(), content="1")
   inspect(s2_frames.length(), content="0")
 }
+
+///|
+test "devkit events_system_register rebinds default event system across concurrent sessions" {
+  let events_a = @posoco.EventSystem()
+  let events_b = @posoco.EventSystem()
+  @devkit.events_system_register(events_a)
+  @devkit.events_system_register(events_b)
+  match @devkit.events_system_default() {
+    Some(active) => assert_true(physical_equal(active, events_b))
+    None => fail("expected events_b")
+  }
+  // Switching back to cached session A rebinds the default EventSystem to events_a.
+  @devkit.events_system_register(events_a)
+  match @devkit.events_system_default() {
+    Some(active) => assert_true(physical_equal(active, events_a))
+    None => fail("expected events_a")
+  }
+}
