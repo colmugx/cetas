@@ -34,6 +34,22 @@ async test "credential setting defaults to file, preserves unrelated settings an
 }
 
 ///|
+async test "credential settings read failures name the path and cause" {
+  let fs = FakeFs()
+  let home = "/home"
+  let path = settings_path(home)
+  fs.files[path] = "{}"
+  fs.fail_ops["read_file"] = true
+  try read_credential_backend(fs, home~) catch {
+    @posoco.CompositionError::ManifestSchemaError(detail~, ..) =>
+      assert_eq(detail, "\{path} read failed: read failed")
+    error => raise error
+  } noraise {
+    _ => fail("a settings read failure must not default to file")
+  }
+}
+
+///|
 async test "configured stores reject stale operations without falling back or migrating" {
   let fs = FakeFs()
   let home = "/home"

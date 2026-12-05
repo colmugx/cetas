@@ -16,9 +16,9 @@ async fn read_credential_settings(
 ) -> Json raise @posoco.CompositionError {
   match @workspace.read_file_result(fs, path) {
     Missing => Json::object(Map([]))
-    Failed(_) =>
+    Failed(message) =>
       raise credential_settings_error(
-        "could not read credential backend settings",
+        "\{path} read failed: \{message}",
       )
     Content(text) => {
       let source = text.strip_prefix("\uFEFF").unwrap_or(text[:])
