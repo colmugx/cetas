@@ -17,9 +17,7 @@ async fn read_credential_settings(
   match @workspace.read_file_result(fs, path) {
     Missing => Json::object(Map([]))
     Failed(message) =>
-      raise credential_settings_error(
-        "\{path} read failed: \{message}",
-      )
+      raise credential_settings_error("\{path} read failed: \{message}")
     Content(text) => {
       let source = text.strip_prefix("\uFEFF").unwrap_or(text[:])
       @json.parse(source) catch {
