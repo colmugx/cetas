@@ -5,7 +5,6 @@ import {
   "colmugx/posoco",
   "colmugx/posoco-ext-askquestion",
   "colmugx/posoco-ext-fs-session",
-  "colmugx/posoco-ext-magpie",
   "colmugx/posoco-ext-mcp",
   "colmugx/posoco-ext-permission",
   "colmugx/posoco-ext-pi-adaptor",
@@ -28,6 +27,10 @@ import {
 }
 
 // Values
+pub const MAGPIE_PICKER_PROVIDER : String = "magpie"
+
+pub const MAGPIE_PROVIDER_ID : String = "magpie"
+
 pub const PEER_DELEGATE_MAX_OUTPUT : Int32 = 16384
 
 pub fn cetas_js_abort_turn(CetasJsAgent) -> String
@@ -116,9 +119,13 @@ pub fn default_team_skills() -> Map[String, TeamSkills]
 
 pub fn development_system_prompt(String, String, WorkProfile) -> String
 
+pub fn magpie_setup_entry_json(@colmugx/cetas-core/lib.MagpieBinding) -> @json.Json
+
 pub fn po_system_prompt(String) -> String
 
 pub fn project_name(String) -> String
+
+pub fn publish_manager_status(@events.Events?, segment~ : String, priority~ : Int32, value~ : String) -> Unit
 
 pub fn question_event_to_json(@posoco-ext-askquestion.QuestionEvent) -> @json.Json
 
@@ -152,7 +159,7 @@ pub fn BoardSkill::to_json(Self) -> @json.Json
 
 pub struct CetasJsAgent {
   agent : @posoco.Agent
-  manager : ModelManagerFace
+  manager : @colmugx/cetas-core/lib.ModelManagerFace
   manager_events : @events.Events?
   plan : @posoco-ext-plan.PlanMode
   home : String
@@ -192,7 +199,7 @@ pub(all) struct CetasJsRuntime {
   mut catalog_issues : Array[@colmugx/cetas-core/lib.CatalogBuildIssue]
   mut pi : @posoco-ext-pi-adaptor.PiAdaptor?
   mut live_router : @ext-llm.RouterModelPort?
-  mut magpie_binding : MagpieBinding?
+  mut magpie_binding : @colmugx/cetas-core/lib.MagpieBinding?
   mut magpie_credential_undo : (&@ext-oauth.ProviderCredentialStore, @ext-oauth.ProviderCredential?)?
   mut keychain_callbacks : (JsCancelCheck, JsUiRequestCallback)?
 }
@@ -293,17 +300,6 @@ pub type JsUiRenderCallback
 #external
 pub type JsUiRequestCallback
 
-pub struct MagpieBinding {
-  runtime : @posoco-ext-magpie.MagpieRuntime
-  config : @posoco-ext-magpie.MagpieConfig
-  transport : &@posoco-ext-magpie.MagpieTransport
-}
-
-pub enum ModelManagerFace {
-  Providers(@ext-llm.RouterModelPort)
-  Magpie(MagpieBinding)
-}
-
 pub(all) struct PlanApprovalSource {
   mut ui : &@port.UiPort?
 }
@@ -381,6 +377,12 @@ pub fn WorkProfile::to_json(Self) -> @json.Json
 
 // Type aliases
 pub using @colmugx/cetas-core/lib {type CetasPeerDelegate}
+
+pub using @colmugx/cetas-core/lib {type MagpieBinding}
+
+pub using @colmugx/cetas-core/lib {type MagpieHostSettings}
+
+pub using @colmugx/cetas-core/lib {type ModelManagerFace}
 
 // Traits
 pub(open) trait TicketReportEndpoint {

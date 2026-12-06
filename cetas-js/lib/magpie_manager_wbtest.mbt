@@ -372,7 +372,7 @@ async test "configured manager lists, selects and persists through neutral ids" 
   guard outcome is @posoco.CommandOutcome::Success(..) else {
     fail("catalog listing must succeed")
   }
-  let entries = Magpie(binding).manager_catalog_entries_json()
+  let entries = ModelManagerFace::Magpie(binding).manager_catalog_entries_json()
   assert_eq(entries.length(), 2)
   guard entries[0] is Json::Object(fields) else {
     fail("entry must be an object")

@@ -30,10 +30,10 @@ async test "public run recipe assembles the standard Cetas capabilities" {
 
 ///|
 test "public run shell capability canonicalizes by compiled platform" {
-  assert_eq(canonical_cetas_tool_name("read"), "read")
-  if compiled_target_os() == "windows" {
-    assert_eq(canonical_cetas_tool_name("bash"), "ps1")
+  assert_eq(@cetas_core.canonical_cetas_tool_name("read"), "read")
+  if @cetas_core.shell_platform_is_windows() {
+    assert_eq(@cetas_core.canonical_cetas_tool_name("bash"), "ps1")
   } else {
-    assert_eq(canonical_cetas_tool_name("bash"), "bash")
+    assert_eq(@cetas_core.canonical_cetas_tool_name("bash"), "bash")
   }
 }

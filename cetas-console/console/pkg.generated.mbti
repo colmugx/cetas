@@ -2,26 +2,38 @@
 package "colmugx/cetas-console/console"
 
 import {
+  "colmugx/cetas-core/lib",
   "colmugx/cetas-extras/session",
-  "colmugx/posoco-ext-magpie",
   "colmugx/posoco-ext-permission",
   "colmugx/posoco-ext-plan",
   "colmugx/posoco-ext-workspace",
   "colmugx/posoco/error",
+  "colmugx/posoco/events",
   "colmugx/posoco/kernel",
   "colmugx/posoco/port",
   "moonbitlang/core/async",
   "moonbitlang/core/async/aqueue",
   "moonbitlang/core/json",
-  "posoco/ext-llm",
 }
 
 // Values
+pub const MAGPIE_PICKER_PROVIDER : String = "magpie"
+
+pub const MAGPIE_PROVIDER_ID : String = "magpie"
+
 pub async fn compose_console_runtime(ConsoleConfig, String, @async.TaskGroup, lifetime_group? : @async.TaskGroup?) -> ConsoleRuntime
 
 pub fn console_bootstrap(&@posoco-ext-workspace.WorkspaceFs, String, (String) -> Unit, native_ui? : Bool) -> ConsoleBootstrap
 
 pub fn console_config(&@posoco-ext-workspace.WorkspaceFs, String, String, String, native_ui? : Bool, native_pi_enabled? : Bool, permission_mode? : @posoco-ext-permission.PermissionMode, herdr_presence? : Bool, session_backend? : @session.ConsoleSessionBackend?, credential_commands? : Bool) -> ConsoleConfig
+
+pub fn magpie_setup_entry_json(@lib.MagpieBinding) -> @json.Json
+
+pub fn manager_choice_id(@lib.ModelManagerFace) -> String
+
+pub fn merge_magpie_address(@json.Json, origin~ : String) -> @json.Json raise @error.CompositionError
+
+pub fn publish_manager_status(@events.Events?, segment~ : String, priority~ : Int32, value~ : String) -> Unit
 
 pub fn release_herdr_presence() -> Unit
 
@@ -162,17 +174,6 @@ pub fn ConsoleRuntime::zoo_json(Self) -> @json.Json
 
 type EventHub
 
-pub struct MagpieBinding {
-  runtime : @posoco-ext-magpie.MagpieRuntime
-  config : @posoco-ext-magpie.MagpieConfig
-  transport : &@posoco-ext-magpie.MagpieTransport
-}
-
-pub enum ModelManagerFace {
-  Providers(@ext-llm.RouterModelPort)
-  Magpie(MagpieBinding)
-}
-
 pub struct NativePiGuest {
   session_id : String
   hub : EventHub
@@ -223,6 +224,12 @@ type WorkspaceRuntime
 
 // Type aliases
 pub using @session {type ConsoleSessionBackend}
+
+pub using @lib {type MagpieBinding}
+
+pub using @lib {type MagpieHostSettings}
+
+pub using @lib {type ModelManagerFace}
 
 pub using @session {type SessionCatalogEntry}
 
