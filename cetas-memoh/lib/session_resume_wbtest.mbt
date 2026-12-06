@@ -97,29 +97,32 @@ pub extend RecordingModelPort with @posoco.ModelPort::{
 }
 
 ///|
+fn recording_slot(
+  id : String,
+  port : &@posoco.ModelPort,
+  context_window : Int32,
+  effort : String,
+) -> @llm.ModelSlot {
+  @llm.ModelSlot::ModelSlot(
+    id~,
+    label=id,
+    provider_id="test",
+    model_id=id,
+    port~,
+    thinking_efforts=["low", "high"],
+    context_window=Some(context_window),
+    default_effort=Some(effort),
+    rebuild_on_effort=Some(next_effort => {
+      recording_slot(id, port, context_window, next_effort)
+    }),
+  )
+}
+
+///|
 fn recording_catalog(port : &@posoco.ModelPort) -> @llm.ProviderModelCatalog {
-  let slot_a = @llm.ModelSlot::ModelSlot(
-    id="test/a",
-    label="test/a",
-    provider_id="test",
-    model_id="test/a",
-    port~,
-    thinking_efforts=["low", "high"],
-    context_window=Some(128000),
-    default_effort=Some("low"),
-  )
-  let slot_b = @llm.ModelSlot::ModelSlot(
-    id="test/b",
-    label="test/b",
-    provider_id="test",
-    model_id="test/b",
-    port~,
-    thinking_efforts=["low", "high"],
-    context_window=Some(256000),
-    default_effort=Some("low"),
-  )
   @llm.ProviderModelCatalog::ProviderModelCatalog(provider_id="test", slots=[
-    slot_a, slot_b,
+    recording_slot("test/a", port, 128000, "low"),
+    recording_slot("test/b", port, 256000, "low"),
   ]) catch {
     _ => abort("test catalog must be valid")
   }
