@@ -419,9 +419,11 @@ pub fn ConsoleRuntime::subscribe_events(
 }
 
 ///|
-/// Bind one connected surface to an already composed workspace and an
-/// existing journal session. This is deliberately connection-local: it does
-/// not change the process-wide active workspace or workspace active session.
+/// Bind one connected surface to any workspace and session without mutating
+/// the process-global active workspace or session. Any number of surfaces may
+/// attach to the same session concurrently in symmetric full-duplex mode
+/// (observing the same event stream and submitting turns when idle), and the
+/// session handle is retained until all occupants leave it.
 pub async fn ConsoleRuntime::attach_surface(
   self : ConsoleRuntime,
   surface_id : String,
@@ -436,13 +438,18 @@ pub async fn ConsoleRuntime::attach_surface(
     Some(value) => @fs_session.normalize_cwd(value)
     None => current.cwd
   }
-  let workspace = match self.workspaces.get(target_cwd) {
-    Some(found) => found
-    None => return Err("workspace is not composed in this Cetas runtime")
+  let workspace = match self.ensure_workspace(target_cwd) {
+    Ok(found) => found
+    Err(reason) => return Err(reason)
   }
   let target_session = match session_id {
     Some(value) => value
-    None => current.session_id
+    None =>
+      if target_cwd == current.cwd {
+        current.session_id
+      } else {
+        workspace.active_id
+      }
   }
   let handle = match workspace.handles.get(target_session) {
     Some(found) => found
@@ -452,6 +459,7 @@ pub async fn ConsoleRuntime::attach_surface(
         Err(reason) => return Err(reason)
       }
   }
+  let previous_cwd = current.cwd
   self.surfaces[surface_id] = {
     cwd: target_cwd,
     session_id: handle.session_id,
@@ -466,6 +474,13 @@ pub async fn ConsoleRuntime::attach_surface(
     ("permission", Json::string(permission_mode_name(handle.policy.mode))),
     ("protocol", Json::string(handle.observer.protocol)),
   ])
+  self.retire_idle_handles(workspace)
+  if previous_cwd != target_cwd {
+    match self.workspaces.get(previous_cwd) {
+      Some(previous_workspace) => self.retire_idle_handles(previous_workspace)
+      None => ()
+    }
+  }
   Ok(handle.session_id)
 }
 
@@ -475,46 +490,13 @@ pub async fn ConsoleRuntime::start_turn_for_surface(
   surface_id : String,
   prompt : String,
   session_id : String?,
+  images~ : Array[@posoco.Content] = [],
 ) -> Result[String, String] noraise {
   let handle = match self.resolve_surface_handle(surface_id, session_id) {
     Ok(found) => found
     Err(reason) => return Err(reason)
   }
-  if session_handle_is_busy(handle) {
-    return Err("a turn is already running in this session")
-  }
-  let prompt = prompt.trim().to_owned()
-  if prompt.is_empty() {
-    return Err("prompt must not be empty")
-  }
-  activate_handle_events(handle)
-  handle.turn_no += 1
-  let turn_id = "t-" + handle.turn_no.to_string()
-  handle.busy = true
-  handle.observer.begin_turn(turn_id)
-  handle.observer.emit_turn_accepted(prompt)
-  let agent = handle.agent
-  let sid = handle.session_id
-  let workspace = self.workspaces.get(handle.cwd) |> unwrap_workspace
-  self.group.spawn_bg(async fn() {
-    if self.stopping {
-      handle.observer.emit_turn_failed("runtime is shutting down")
-      handle.busy = false
-      return
-    }
-    let outcome : Result[String, @posoco.AgentError] = Ok(
-      @cetas_core.run_prompt(agent, prompt, sid),
-    ) catch {
-      error => Err(error)
-    }
-    match outcome {
-      Ok(text) => handle.observer.emit_turn_completed(text)
-      Err(error) => handle.observer.emit_turn_failed(error.to_string())
-    }
-    handle.busy = false
-    emit_workspace_snapshot(workspace, handle)
-  })
-  Ok(turn_id)
+  self.launch_handle_turn(handle, prompt, images~)
 }
 
 ///|
@@ -596,8 +578,24 @@ pub fn ConsoleRuntime::unsubscribe_events(
   self : ConsoleRuntime,
   id : String,
 ) -> Unit {
+  let previous = self.surfaces.get(id)
   self.surfaces.remove(id)
   self.hub.unsubscribe(id)
+  match previous {
+    Some(binding) =>
+      match self.workspaces.get(binding.cwd) {
+        Some(workspace) =>
+          if !self.stopping &&
+            workspace.handles.length() > MAX_RETAINED_SESSION_HANDLES &&
+            !self.is_session_occupied(binding.cwd, binding.session_id) {
+            self.group.spawn_bg(async fn() {
+              self.retire_idle_handles(workspace)
+            })
+          }
+        None => ()
+      }
+    None => ()
+  }
 }
 
 ///|

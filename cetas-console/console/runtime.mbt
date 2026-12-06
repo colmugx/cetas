@@ -99,7 +99,7 @@ priv struct SessionHandle {
   mcp : @mcp.MCPToolBridge?
   /// Per-session native Pi tool bridge; never shared across Agent handles.
   pi_guest : NativePiGuest?
-  /// M7 peer tool surface, composed only for the opt-in native terminal.
+  /// M7 peer tool surface, composed for the native terminal projection.
   peer_host : PeerHost?
   /// Bounded, locally authorized delegation runner for inbound delegate
   /// requests. `None` when this process did not compose the subagent surface.
@@ -186,6 +186,9 @@ pub struct ConsoleRuntime {
   /// Native-only bounded replay index cache (one compact line table per
   /// session revision). The default console never reads or writes it.
   replay_cache : NativeReplayCache
+  /// Bounded `(path, size_bytes, modified_ms)` metadata cache for `/sessions`
+  /// catalog pages and native session summaries.
+  catalog_cache : NativeSessionCatalogCache
   /// Set by `shutdown_all` before it releases the existing session scopes.
   /// Composition that observes it releases its fresh handle instead of
   /// adding one nobody will signal again: posoco's `run_scoped` exits on the
@@ -502,6 +505,20 @@ pub async fn ConsoleRuntime::start_turn(
     Ok(handle) => handle
     Err(message) => return Err(message)
   }
+  self.launch_handle_turn(handle, prompt, images~)
+}
+
+///|
+/// Shared turn launcher for both the primary console and any attached surface
+/// in a same-session full-duplex session. Every occupant watching `handle`
+/// receives `turn.accepted`, streaming deltas, tool events, and the completion
+/// snapshot without primary/secondary distinction.
+fn ConsoleRuntime::launch_handle_turn(
+  self : ConsoleRuntime,
+  handle : SessionHandle,
+  prompt : String,
+  images~ : Array[@posoco.Content] = [],
+) -> Result[String, String] noraise {
   if session_handle_is_busy(handle) {
     return Err("a turn is already running in this session")
   }
@@ -720,10 +737,10 @@ async fn compose_session_agent(
     }
     None => ()
   }
-  // M7: the Go host owns transport and policy; this extension only exposes the
-  // model-facing tools. Web keeps `native_ui=false` and therefore never
-  // composes it even when the environment opted in.
-  let peer_host = if native_ui && peer_enabled() {
+  // M7: the native terminal host owns transport and policy; this extension
+  // exposes the model-facing tools. Web keeps `native_ui=false` and therefore
+  // never composes it.
+  let peer_host = if native_ui {
     let host = PeerHost::new(session_id, hub)
     tail_exts.push(host as &@posoco.Extension)
     Some(host)
@@ -873,26 +890,53 @@ fn session_handle_retirable(handle : SessionHandle) -> Bool {
 }
 
 ///|
-/// Retire idle non-active handles above the retention ceiling. Retirement is
-/// the same scope release `shutdown_all` performs — the parked `run_scoped`
-/// owner, not a racing `shutdown` call, owns the agent's teardown — and the
-/// retired session stays resumable: its journal is on disk and a later switch
-/// recomposes the handle. The active session and every handle with live work
-/// are always kept.
+/// Count how many active Cetas surfaces or sinks currently occupy `(cwd, session_id)`.
+/// All surfaces are symmetric peers: any surface attached to `(cwd, session_id)`
+/// counts as an equal occupant, and the process-level active session counts
+/// when a primary sink is attached or when no discrete surface subscriptions
+/// exist yet. A session is eligible for retirement only when its occupant count
+/// drops to zero.
+pub fn ConsoleRuntime::session_occupant_count(
+  self : ConsoleRuntime,
+  cwd : String,
+  session_id : String,
+) -> Int32 {
+  let normalized = @fs_session.normalize_cwd(cwd)
+  let mut count = 0
+  for _, binding in self.surfaces {
+    if @fs_session.normalize_cwd(binding.cwd) == normalized &&
+      binding.session_id == session_id {
+      count += 1
+    }
+  }
+  match self.workspaces.get(normalized) {
+    Some(workspace) =>
+      if workspace.active_id == session_id &&
+        @fs_session.normalize_cwd(self.active_cwd) == normalized &&
+        (self.hub.sink is Some(_) || self.surfaces.is_empty()) {
+        count += 1
+      }
+    None => ()
+  }
+  count
+}
+
 ///|
-fn ConsoleRuntime::surface_holds_session(
+pub fn ConsoleRuntime::is_session_occupied(
   self : ConsoleRuntime,
   cwd : String,
   session_id : String,
 ) -> Bool {
-  for _, binding in self.surfaces {
-    if binding.cwd == cwd && binding.session_id == session_id {
-      return true
-    }
-  }
-  false
+  self.session_occupant_count(cwd, session_id) > 0
 }
 
+///|
+/// Retire idle non-occupied handles above the retention ceiling. Retirement is
+/// the same scope release `shutdown_all` performs — the parked `run_scoped`
+/// owner, not a racing `shutdown` call, owns the agent's teardown — and the
+/// retired session stays resumable: its journal is on disk and a later switch
+/// recomposes the handle. Any session occupied by at least one Cetas surface
+/// or sink and every handle with live work are always kept.
 async fn ConsoleRuntime::retire_idle_handles(
   self : ConsoleRuntime,
   workspace : WorkspaceRuntime,
@@ -906,8 +950,7 @@ async fn ConsoleRuntime::retire_idle_handles(
       MAX_RETAINED_SESSION_HANDLES {
       break
     }
-    if id == workspace.active_id ||
-      self.surface_holds_session(workspace.cwd, id) {
+    if id == workspace.active_id || self.is_session_occupied(workspace.cwd, id) {
       continue
     }
     if session_handle_retirable(handle) {

@@ -81,6 +81,11 @@ const REPLAY_SUMMARY_LINES : Int32 = 64
 const REPLAY_ROLE_PREFIX_BYTES : Int32 = 16
 
 ///|
+/// Scratch window for sequential skip repositioning when `@fs` does not expose
+/// positional reads.
+const REPLAY_SKIP_SCRATCH_BYTES : Int32 = 64 * 1024
+
+///|
 fn replay_error(message : String) -> Json {
   Json::object(Map::from_array([("error", Json::string(message))]))
 }
@@ -117,6 +122,12 @@ priv struct NativeReplayLine {
 /// chunk buffer; only the line currently being assembled grows, and it stops
 /// growing at `REPLAY_MAX_LINE_BYTES` (the line is then flagged oversized and
 /// drained to its newline so the reader stays aligned).
+///
+/// While streaming chunks, the reader also captures the first-line `meta_window`
+/// (up to 8 KiB) when reading from offset 0 and maintains a rolling 64-byte
+/// `tail_window` of the stream read so far. When a pass reaches `size`, the
+/// caller obtains `meta_anchor`, `tail_anchor`, and `ended_with_newline` in
+/// O(1) without re-opening or re-scanning the journal from byte 0.
 priv struct NativeReplayReader {
   path : String
   mut file : @fs.File
@@ -136,6 +147,12 @@ priv struct NativeReplayReader {
   /// projects no blocks (tool result / system prompt), so a 500 MB journal's
   /// index pass copies kilobytes instead of hundreds of megabytes.
   mut skip_zero_block_bodies : Bool
+  /// Rolling last <= 64 bytes read in the current contiguous stream pass.
+  mut tail_window : Bytes
+  /// First-line prefix (up to 8 KiB or the first newline) captured when the
+  /// stream started at offset 0.
+  mut meta_window : Bytes
+  mut meta_captured : Bool
 }
 
 ///|
@@ -161,6 +178,9 @@ async fn NativeReplayReader::open(
     bytes_read: 0L,
     line_no: 0,
     skip_zero_block_bodies: false,
+    tail_window: b"",
+    meta_window: b"",
+    meta_captured: false,
   }
 }
 
@@ -182,10 +202,14 @@ async fn NativeReplayReader::reposition(
   if target == self.pos {
     return true
   }
-  let scratch = FixedArray::make(8192, b'\x00')
+  let scratch = FixedArray::make(REPLAY_SKIP_SCRATCH_BYTES, b'\x00')
   while self.pos < target {
     let want = (target - self.pos).to_int()
-    let len = if want < 8192 { want } else { 8192 }
+    let len = if want < REPLAY_SKIP_SCRATCH_BYTES {
+      want
+    } else {
+      REPLAY_SKIP_SCRATCH_BYTES
+    }
     let got = self.file.read_into(scratch.mut_view(end=len)) catch {
       _ => return false
     }
@@ -195,6 +219,59 @@ async fn NativeReplayReader::reposition(
     self.pos += got.to_int64()
   }
   true
+}
+
+///|
+/// Update the reader's rolling first-line and tail windows from a freshly filled
+/// chunk `[0..filled)`.
+fn NativeReplayReader::record_anchors(
+  self : NativeReplayReader,
+  start : Int64,
+  filled : Int32,
+) -> Unit {
+  if filled <= 0 {
+    return
+  }
+  if start == 0L && !self.meta_captured {
+    let cap = if filled < 8 * 1024 { filled } else { 8 * 1024 }
+    let mut end = cap
+    for index in 0..<cap {
+      if self.chunk_bytes.unsafe_get(index) == b'\n' {
+        end = index + 1
+        break
+      }
+    }
+    self.meta_window = self.chunk_bytes[0:end].to_owned()
+    self.meta_captured = true
+  }
+  if filled >= 64 {
+    self.tail_window = self.chunk_bytes[filled - 64:filled].to_owned()
+  } else {
+    let prev_len = self.tail_window.length()
+    let keep_prev = if prev_len + filled > 64 {
+      64 - filled
+    } else {
+      prev_len
+    }
+    let combined = FixedArray::make(keep_prev + filled, b'\x00')
+    if keep_prev > 0 {
+      FixedArray::blit_from_bytes(
+        combined,
+        0,
+        self.tail_window,
+        prev_len - keep_prev,
+        keep_prev,
+      )
+    }
+    FixedArray::blit_from_bytes(
+      combined,
+      keep_prev,
+      self.chunk_bytes,
+      0,
+      filled,
+    )
+    self.tail_window = combined.unsafe_reinterpret_as_bytes()[0:keep_prev + filled].to_owned()
+  }
 }
 
 ///|
@@ -231,6 +308,7 @@ async fn NativeReplayReader::fill(self : NativeReplayReader) -> Bool {
   self.chunk_len = filled
   self.cursor = 0
   if filled > 0 {
+    self.record_anchors(start, filled)
     true
   } else {
     self.loaded_end = self.size
@@ -246,6 +324,59 @@ fn NativeReplayReader::seek(self : NativeReplayReader, offset : Int64) -> Unit {
   self.chunk_start = offset
   self.chunk_len = 0
   self.cursor = 0
+  self.tail_window = b""
+  if offset != 0L {
+    self.meta_window = b""
+    self.meta_captured = false
+  }
+}
+
+///|
+/// O(1) tail anchor when the stream reached `size` and scanned at least as many
+/// bytes as the tail window needs (`min(64, size)`).
+fn NativeReplayReader::captured_tail_anchor(
+  self : NativeReplayReader,
+) -> Bytes? {
+  if self.size <= 0L {
+    return Some(b"")
+  }
+  let expected = if self.size > 64L { 64 } else { self.size.to_int() }
+  if self.loaded_end == self.size && self.tail_window.length() == expected {
+    Some(self.tail_window)
+  } else {
+    None
+  }
+}
+
+///|
+/// O(1) metadata-line anchor when the stream started at byte 0.
+fn NativeReplayReader::captured_meta_anchor(
+  self : NativeReplayReader,
+) -> Bytes? {
+  if self.size <= 0L {
+    Some(b"")
+  } else if self.meta_captured {
+    Some(self.meta_window)
+  } else {
+    None
+  }
+}
+
+///|
+/// O(1) trailing-newline check when the stream reached `size`.
+fn NativeReplayReader::captured_ends_with_newline(
+  self : NativeReplayReader,
+) -> Bool? {
+  if self.size <= 0L {
+    return Some(true)
+  }
+  if self.loaded_end == self.size && self.tail_window.length() > 0 {
+    Some(
+      self.tail_window.unsafe_get(self.tail_window.length() - 1) == b'\n',
+    )
+  } else {
+    None
+  }
 }
 
 ///|
@@ -730,11 +861,15 @@ async fn native_replay_read_slice(
   }
   let file = @fs.open(path, mode=@fs.Mode::ReadOnly) catch { _ => return b"" }
   defer file.close()
-  let scratch = FixedArray::make(8192, b'\x00')
+  let scratch = FixedArray::make(REPLAY_SKIP_SCRATCH_BYTES, b'\x00')
   let mut skipped = 0L
   while skipped < position {
     let want = (position - skipped).to_int()
-    let len = if want < 8192 { want } else { 8192 }
+    let len = if want < REPLAY_SKIP_SCRATCH_BYTES {
+      want
+    } else {
+      REPLAY_SKIP_SCRATCH_BYTES
+    }
     let got = file.read_into(scratch.mut_view(end=len)) catch {
       _ => return b""
     }
@@ -833,6 +968,9 @@ async fn native_replay_build_index(
   let mut total : Int32 = 0
   let mut context : Json = Json::null()
   let mut indexed_size : Int64 = 0L
+  let mut streamed_tail : Bytes? = None
+  let mut streamed_meta : Bytes? = None
+  let mut streamed_newline : Bool? = None
   let exists = @fs.exists(path) catch { _ => false }
   if exists {
     let reader = NativeReplayReader::open(path, chunk_bytes=REPLAY_CHUNK_BYTES) catch {
@@ -962,13 +1100,25 @@ async fn native_replay_build_index(
           }
       }
     }
+    streamed_tail = reader.captured_tail_anchor()
+    streamed_meta = reader.captured_meta_anchor()
+    streamed_newline = reader.captured_ends_with_newline()
   } else {
     starts.push(0L)
     firsts.push(0)
   }
-  let anchor = native_replay_tail_anchor(path, indexed_size)
-  let meta_anchor = native_replay_meta_anchor(path)
-  let ended_with_newline = native_replay_ends_with_newline(path, indexed_size)
+  let anchor = match streamed_tail {
+    Some(tail) => tail
+    None => native_replay_tail_anchor(path, indexed_size)
+  }
+  let meta_anchor = match streamed_meta {
+    Some(meta) => meta
+    None => native_replay_meta_anchor(path)
+  }
+  let ended_with_newline = match streamed_newline {
+    Some(flag) => flag
+    None => native_replay_ends_with_newline(path, indexed_size)
+  }
   Ok({
     session_id,
     path,
@@ -1115,8 +1265,14 @@ async fn native_replay_extend_index(
   cached.total = total
   cached.size = reader.size
   cached.revision = revision
-  cached.anchor = native_replay_tail_anchor(path, reader.size)
-  cached.ended_with_newline = native_replay_ends_with_newline(path, reader.size)
+  cached.anchor = match reader.captured_tail_anchor() {
+    Some(tail) => tail
+    None => native_replay_tail_anchor(path, reader.size)
+  }
+  cached.ended_with_newline = match reader.captured_ends_with_newline() {
+    Some(flag) => flag
+    None => native_replay_ends_with_newline(path, reader.size)
+  }
   cached.incremental = true
   Ok(cached)
 }
@@ -1226,6 +1382,7 @@ priv struct NativeReplayProjector {
   max_bytes : Int32
   items : Array[Json]
   fields : Array[Map[String, Json]]
+  sizes : Array[Int32]
   slots : Map[String, Int32]
   pending : Map[String, Bool]
   mut block : Int32
@@ -1248,6 +1405,7 @@ fn NativeReplayProjector::new(
     max_bytes,
     items: [],
     fields: [],
+    sizes: [],
     slots: Map([]),
     pending: Map([]),
     block: start_block,
@@ -1359,6 +1517,7 @@ fn NativeReplayProjector::accept(
   }
   self.items.push(item)
   self.fields.push(fields)
+  self.sizes.push(size)
   self.bytes += size
   if self.items.length() >= self.limit || self.bytes >= self.max_bytes {
     self.full = true
@@ -1473,16 +1632,22 @@ fn NativeReplayProjector::patch_tool(
         }
         Raw => fields["result"] = Json::string(result)
       }
-      self.items[slot] = Json::object(fields)
+      let updated = Json::object(fields)
+      self.items[slot] = updated
       self.pending.remove(call_id)
-      // The result can push a kept item over the page budget; the final size
-      // pass in `native_replay_page` trims trailing items, so re-account here
-      // only for the "still not full" fast path.
-      if !self.full && self.items.length() < self.limit {
-        self.bytes = self.recount()
-        if self.bytes >= self.max_bytes {
-          self.full = true
-        }
+      // O(1) incremental byte delta for the patched slot, avoiding an O(N)
+      // re-stringification of the whole page on every tool completion.
+      let new_size = match self.mode {
+        Raw => 0
+        _ => @utf8.encode(updated.stringify()).length()
+      }
+      let old_size = self.sizes[slot]
+      self.sizes[slot] = new_size
+      self.bytes = self.bytes - old_size + new_size
+      if !self.full &&
+        self.items.length() < self.limit &&
+        self.bytes >= self.max_bytes {
+        self.full = true
       }
     }
     None => ()
@@ -1495,15 +1660,6 @@ fn replay_field_int(value : Json) -> Int32 {
     Json::Number(number, ..) => number.to_int()
     _ => 0
   }
-}
-
-///|
-fn NativeReplayProjector::recount(self : NativeReplayProjector) -> Int32 {
-  let mut bytes = 0
-  for item in self.items {
-    bytes += @utf8.encode(item.stringify()).length()
-  }
-  bytes
 }
 
 ///|
@@ -1630,16 +1786,13 @@ async fn native_replay_page(
   }
   // Final size pass: a late tool result can grow an already accepted item, so
   // trailing items are trimmed rather than letting the frame exceed budget.
+  // Uses the incrementally maintained per-slot sizes in `projector.sizes`
+  // instead of re-stringifying every item on the page.
   let kept : Array[Json] = []
   let mut bytes = 0
-  for item in projector.items {
-    // Inline/Light pages must obey the serialized frame budget. Raw lookup is
-    // consumed locally by transcript_source, whose returned byte range is
-    // independently capped; measuring this whole body has no framing purpose.
-    let size = match mode {
-      Raw => 0
-      _ => @utf8.encode(item.stringify()).length()
-    }
+  for i in 0..<projector.items.length() {
+    let item = projector.items[i]
+    let size = projector.sizes[i]
     if kept.length() > 0 && bytes + size > max_bytes {
       break
     }

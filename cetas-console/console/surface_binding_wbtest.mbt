@@ -60,3 +60,80 @@ async test "two surfaces attach independently and scope UI responses" {
     permission_fixture_cleanup(home)
   })
 }
+
+///|
+/// Symmetric same-session full-duplex sharing: any number of surfaces can enter
+/// the same session concurrently without master/slave distinction, both see all
+/// session events and can answer UI prompts, and the session handle is retained
+/// above the retention ceiling until all occupants leave that session.
+async test "same-session full-duplex sharing retains handle until all surfaces leave" {
+  @async.with_task_group(group => {
+    let cwd = @fs.tmpdir(prefix="cetas-surface-shared-")
+    let (runtime, _native_frames, home) = permission_mount(
+      @permission.WorkspaceWrite,
+      cwd,
+      group,
+    )
+    let shared_session = runtime.active_session_id()
+    let frames_a : Array[String] = []
+    let frames_b : Array[String] = []
+    let a = runtime.subscribe_events(fn(frame) { frames_a.push(frame) })
+    let b = runtime.subscribe_events(fn(frame) { frames_b.push(frame) })
+    match runtime.attach_surface(a, None, Some(shared_session)) {
+      Ok(id) => assert_eq(id, shared_session)
+      Err(reason) => fail("surface A attach to shared session: " + reason)
+    }
+    match runtime.attach_surface(b, None, Some(shared_session)) {
+      Ok(id) => assert_eq(id, shared_session)
+      Err(reason) => fail("surface B attach to shared session: " + reason)
+    }
+    // Primary sink + surface A + surface B = 3 occupants initially.
+    assert_eq(runtime.session_occupant_count(cwd, shared_session), 3)
+    let base_a = frames_a.length()
+    let base_b = frames_b.length()
+    runtime.emit_event(shared_session, "t-shared", "turn.accepted", extra=[
+      ("prompt", Json::string("hello from peer")),
+    ])
+    assert_eq(frames_a.length(), base_a + 1)
+    assert_eq(frames_b.length(), base_b + 1)
+
+    // Move the primary console through MAX_RETAINED_SESSION_HANDLES + 2 new
+    // sessions: without A and B occupying `shared_session` (which is at the
+    // very head of the insertion map), `shared_session` would be the first
+    // handle evicted. With A and B inside, `shared_session` must survive.
+    for index = 0; index < MAX_RETAINED_SESSION_HANDLES + 2; index = index + 1 {
+      let id = "cetas-1794300060" + index.to_string()
+      match runtime.switch_session(id) {
+        Ok(_) => ()
+        Err(reason) => fail("pressure switch failed: " + reason)
+      }
+    }
+    assert_eq(runtime.session_occupant_count(cwd, shared_session), 2)
+    assert_true(runtime.active().handles.contains(shared_session))
+
+    // Surface A leaves `shared_session` for a new session, pushing the handle
+    // count above the ceiling, while Surface B is still inside `shared_session`:
+    // `shared_session` remains occupied (count == 1) and must NOT be evicted.
+    match runtime.attach_surface(a, None, Some("cetas-17943000701")) {
+      Ok(_) => ()
+      Err(reason) => fail("surface A switch failed: " + reason)
+    }
+    assert_eq(runtime.session_occupant_count(cwd, shared_session), 1)
+    assert_true(runtime.active().handles.contains(shared_session))
+
+    // Surface B now leaves `shared_session` for a new session as well: all
+    // occupants have left `shared_session` (count == 0), so it is now retired!
+    match runtime.attach_surface(b, None, Some("cetas-17943000702")) {
+      Ok(_) => ()
+      Err(reason) => fail("surface B switch failed: " + reason)
+    }
+    assert_eq(runtime.session_occupant_count(cwd, shared_session), 0)
+    assert_false(runtime.active().handles.contains(shared_session))
+
+    runtime.unsubscribe_events(a)
+    runtime.unsubscribe_events(b)
+    runtime.shutdown_all()
+    permission_fixture_cleanup(cwd)
+    permission_fixture_cleanup(home)
+  })
+}

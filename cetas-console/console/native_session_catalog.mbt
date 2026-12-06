@@ -74,6 +74,10 @@ const NATIVE_SESSION_CATALOG_MAX_MESSAGE_CHARS : Int32 = 200
 const NATIVE_SESSION_CATALOG_MAX_ERROR_CHARS : Int32 = 512
 
 ///|
+/// Bounded entry ceiling for the in-memory session metadata cache.
+const NATIVE_SESSION_CATALOG_CACHE_LIMIT : Int32 = 512
+
+///|
 /// One statted `.jsonl` file. Metadata is deliberately absent here: it is read
 /// only for rows that survive sorting, cursor and limit selection.
 priv struct NativeSessionCatalogCandidate {
@@ -318,6 +322,64 @@ priv struct NativeSessionCatalogMeta {
 }
 
 ///|
+priv struct NativeSessionCatalogCacheEntry {
+  size_bytes : Int64
+  modified_ms : Int64
+  meta : NativeSessionCatalogMeta
+}
+
+///|
+/// Bounded in-memory `(path, size_bytes, modified_ms)` metadata cache shared
+/// across `/sessions` catalog pages and workspace session lists. Unchanged
+/// journal files are never re-opened or re-parsed on repeated picker openings.
+pub struct NativeSessionCatalogCache {
+  priv entries : Map[String, NativeSessionCatalogCacheEntry]
+  priv order : Array[String]
+}
+
+///|
+pub fn NativeSessionCatalogCache::new() -> NativeSessionCatalogCache {
+  { entries: Map([]), order: [], }
+}
+
+///|
+fn NativeSessionCatalogCache::get(
+  self : NativeSessionCatalogCache,
+  path : String,
+  size_bytes : Int64,
+  modified_ms : Int64,
+) -> NativeSessionCatalogMeta? {
+  match self.entries.get(path) {
+    Some(entry) =>
+      if entry.size_bytes == size_bytes && entry.modified_ms == modified_ms {
+        Some(entry.meta)
+      } else {
+        None
+      }
+    None => None
+  }
+}
+
+///|
+fn NativeSessionCatalogCache::put(
+  self : NativeSessionCatalogCache,
+  path : String,
+  size_bytes : Int64,
+  modified_ms : Int64,
+  meta : NativeSessionCatalogMeta,
+) -> Unit {
+  let known = self.entries.contains(path)
+  self.entries[path] = { size_bytes, modified_ms, meta, }
+  if !known {
+    self.order.push(path)
+  }
+  while self.order.length() > NATIVE_SESSION_CATALOG_CACHE_LIMIT {
+    let evicted = self.order.remove(0)
+    self.entries.remove(evicted)
+  }
+}
+
+///|
 /// Classified outcome of one bounded metadata read. An I/O failure is never
 /// reported as corruption: the picker shows the row with the stat it has and
 /// names the real failure.
@@ -488,6 +550,46 @@ async fn native_session_catalog_meta(
 }
 
 ///|
+/// Cached title lookup for `ConsoleRuntime::sessions_json`: reuses the
+/// `(path, size_bytes, modified_ms)` metadata cache when the journal has not
+/// changed on disk.
+async fn native_replay_title_cached(
+  cache : NativeSessionCatalogCache,
+  session_id : String,
+  path : String,
+) -> Result[String, String] {
+  let size_bytes = @fs.file_size(path) catch { _ => -1L }
+  let modified_ms = match (Some(@fs.mtime(path)) catch { _ => None }) {
+    Some(mtime) => mtime.msec()
+    None => -1L
+  }
+  if size_bytes >= 0L && modified_ms >= 0L {
+    match cache.get(path, size_bytes, modified_ms) {
+      Some(meta) if meta.title_degraded is None =>
+        return Ok(meta.title.unwrap_or(session_id))
+      _ => ()
+    }
+  }
+  match native_replay_title(session_id, path) {
+    Ok(title) => {
+      if size_bytes >= 0L && modified_ms >= 0L {
+        match cache.get(path, size_bytes, modified_ms) {
+          Some(_) => ()
+          None =>
+            cache.put(path, size_bytes, modified_ms, {
+              title: Some(title),
+              cwd: None,
+              title_degraded: None,
+            })
+        }
+      }
+      Ok(title)
+    }
+    Err(reason) => Err(reason)
+  }
+}
+
+///|
 /// One page row, or `None` when the file disappeared between the directory
 /// scan and the metadata read (the caller records the warning and skips the
 /// stale candidate rather than rendering a ghost row).
@@ -496,25 +598,25 @@ async fn native_session_catalog_row_json(
   active_bucket : String,
   active_id : String,
   warnings : NativeSessionCatalogWarnings,
+  cache~ : NativeSessionCatalogCache? = None,
 ) -> Json? {
   let mut title = candidate.id
   let mut cwd : String? = None
   let mut unreadable : String? = None
   let mut corrupt : String? = None
   let mut degraded : String? = None
-  match native_session_catalog_meta(candidate.path) {
-    SessionMissing => {
-      warnings.add(
-        "disappeared",
-        candidate.bucket,
-        candidate.id,
-        "session file vanished while its metadata was being read",
-      )
-      return None
-    }
-    SessionUnreadable(detail) => unreadable = Some(detail)
-    SessionCorrupt(detail) => corrupt = Some(detail)
-    SessionMeta(meta) => {
+  let cached_meta : NativeSessionCatalogMeta? = match cache {
+    Some(store) =>
+      match
+        store.get(candidate.path, candidate.size_bytes, candidate.modified_ms) {
+        Some(meta) if meta.cwd is Some(_) || candidate.bucket == active_bucket =>
+          Some(meta)
+        _ => None
+      }
+    None => None
+  }
+  match cached_meta {
+    Some(meta) => {
       cwd = meta.cwd
       degraded = meta.title_degraded
       match meta.title {
@@ -522,6 +624,38 @@ async fn native_session_catalog_row_json(
         None => ()
       }
     }
+    None =>
+      match native_session_catalog_meta(candidate.path) {
+        SessionMissing => {
+          warnings.add(
+            "disappeared",
+            candidate.bucket,
+            candidate.id,
+            "session file vanished while its metadata was being read",
+          )
+          return None
+        }
+        SessionUnreadable(detail) => unreadable = Some(detail)
+        SessionCorrupt(detail) => corrupt = Some(detail)
+        SessionMeta(meta) => {
+          match cache {
+            Some(store) =>
+              store.put(
+                candidate.path,
+                candidate.size_bytes,
+                candidate.modified_ms,
+                meta,
+              )
+            None => ()
+          }
+          cwd = meta.cwd
+          degraded = meta.title_degraded
+          match meta.title {
+            Some(found) => title = found
+            None => ()
+          }
+        }
+      }
   }
   let mut title_truncated = false
   if title.length() > NATIVE_SESSION_CATALOG_MAX_TITLE_CHARS {
@@ -887,6 +1021,7 @@ async fn native_session_catalog_json(
   scope : String,
   after : String,
   limit : Int32,
+  cache~ : NativeSessionCatalogCache? = None,
 ) -> Json {
   let normalized = match native_session_catalog_scope(scope) {
     Ok(normalized) => normalized
@@ -951,7 +1086,11 @@ async fn native_session_catalog_json(
     last_examined = Some(native_session_catalog_anchor_of(candidate))
     match
       native_session_catalog_row_json(
-        candidate, active_bucket, active_id, warnings,
+        candidate,
+        active_bucket,
+        active_id,
+        warnings,
+        cache~,
       ) {
       None => {
         index += 1

@@ -98,6 +98,7 @@ pub struct ConsoleRuntime {
   mut active_cwd : String
   mut file_index_cache : (Int64, Array[String])?
   replay_cache : NativeReplayCache
+  catalog_cache : NativeSessionCatalogCache
   mut stopping : Bool
   mut composing_handles : Int32
 }
@@ -120,6 +121,7 @@ pub fn ConsoleRuntime::emit_host_event(Self, String, String, extra? : Array[(Str
 pub fn ConsoleRuntime::emit_to_subscriber(Self, String, String, String, extra? : Array[(String, @json.Json)]) -> Unit
 pub async fn ConsoleRuntime::file_suggestions_json(Self, String, Int32) -> @json.Json
 pub async fn ConsoleRuntime::invoke_registered_command(Self, String, String, @json.Json) -> @json.Json
+pub fn ConsoleRuntime::is_session_occupied(Self, String, String) -> Bool
 pub async fn ConsoleRuntime::login(Self, String, String) -> String
 pub async fn ConsoleRuntime::login_magpie(Self) -> @json.Json
 pub async fn ConsoleRuntime::logout(Self, String) -> String
@@ -149,13 +151,14 @@ pub async fn ConsoleRuntime::rewind_points_json(Self) -> @json.Json
 pub fn ConsoleRuntime::runtime_json(Self) -> @json.Json
 pub async fn ConsoleRuntime::select_effort(Self, String, String?) -> Result[Unit, String] noraise
 pub async fn ConsoleRuntime::session_catalog_json(Self, String, String, Int32) -> @json.Json
+pub fn ConsoleRuntime::session_occupant_count(Self, String, String) -> Int32
 pub async fn ConsoleRuntime::sessions_json(Self) -> @json.Json
 pub fn ConsoleRuntime::set_permission(Self, String) -> Result[Unit, String]
 pub async fn ConsoleRuntime::shutdown_all(Self) -> Unit
 pub fn ConsoleRuntime::skills_json(Self) -> @json.Json
 pub fn ConsoleRuntime::spawn_background(Self, async () -> Unit) -> Unit
 pub async fn ConsoleRuntime::start_turn(Self, String, String?, images? : Array[@kernel.Content]) -> Result[String, String] noraise
-pub async fn ConsoleRuntime::start_turn_for_surface(Self, String, String, String?) -> Result[String, String] noraise
+pub async fn ConsoleRuntime::start_turn_for_surface(Self, String, String, String?, images? : Array[@kernel.Content]) -> Result[String, String] noraise
 pub fn ConsoleRuntime::subscribe_events(Self, (String) -> Unit) -> String
 pub fn ConsoleRuntime::surface_session_id(Self, String) -> String?
 pub async fn ConsoleRuntime::switch_model(Self, String, String?) -> Result[Unit, String] noraise
@@ -203,6 +206,11 @@ pub struct NativeReplayCache {
 pub struct NativeReplayIndex {
   // private fields
 }
+
+pub struct NativeSessionCatalogCache {
+  // private fields
+}
+pub fn NativeSessionCatalogCache::new() -> Self
 
 pub struct PeerHost {
   session_id : String

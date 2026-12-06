@@ -17,27 +17,26 @@ async fn release_workspace_scopes(workspace : WorkspaceRuntime) -> Unit {
 }
 
 ///|
-/// Switch the active workspace, composing its platform and first session on
-/// first touch. Composition failures (bad cwd, broken recipe) surface as 409.
-pub async fn ConsoleRuntime::switch_workspace(
+/// Locate or compose a workspace runtime for `cwd` without changing the
+/// process-global `active_cwd`. Used by both `switch_workspace` and
+/// surface-scoped `attach_surface`.
+async fn ConsoleRuntime::ensure_workspace(
   self : ConsoleRuntime,
   cwd : String,
-) -> Result[String, String] noraise {
+  permission~ : @permission.PermissionMode? = None,
+) -> Result[WorkspaceRuntime, String] noraise {
   if self.stopping {
     return Err("runtime is shutting down")
   }
   let normalized = @fs_session.normalize_cwd(cwd)
-  if self.workspaces.contains(normalized) {
-    self.active_cwd = normalized
-    activate_handle_events(self.active().active())
-    self.emit_active_snapshot()
-    return Ok(normalized)
+  match self.workspaces.get(normalized) {
+    Some(existing) => return Ok(existing)
+    None => ()
   }
-  // The first-session build inside the workspace touches the lifetime group;
-  // registered for shutdown_all's drain (see begin_composing).
+  let mode = permission.unwrap_or(self.startup_permission)
   self.begin_composing()
   defer self.end_composing()
-  let workspace : Result[WorkspaceRuntime, String] = @async.protect_from_cancel(async fn() {
+  let built : Result[WorkspaceRuntime, String] = @async.protect_from_cancel(async fn() {
       Ok(
         build_workspace(
           self.fs,
@@ -47,7 +46,7 @@ pub async fn ConsoleRuntime::switch_workspace(
           self.lifetime_group,
           self.hub,
           self.ui_registry,
-          self.startup_permission,
+          mode,
           self.label,
           self.protocol,
           self.native_ui,
@@ -63,23 +62,51 @@ pub async fn ConsoleRuntime::switch_workspace(
   ) catch {
     error => return Err(error.to_string())
   }
-  match workspace {
+  match built {
     Err(reason) => Err(reason)
     Ok(workspace) => {
-      // A shutdown that swept during the build must not strand the fresh
-      // workspace's parked scopes: release and refuse instead of installing.
       if self.stopping {
         release_workspace_scopes(workspace) catch {
           _ => ()
         }
         return Err("runtime is shutting down")
       }
-      self.workspaces[normalized] = workspace
-      self.registry = self.registry.filter(registered => {
-        registered != normalized
-      })
-      self.sync_registry()
+      match self.workspaces.get(normalized) {
+        Some(installed) => {
+          release_workspace_scopes(workspace) catch {
+            _ => ()
+          }
+          Ok(installed)
+        }
+        None => {
+          self.workspaces[normalized] = workspace
+          self.registry = self.registry.filter(registered => {
+            registered != normalized
+          })
+          self.sync_registry()
+          Ok(workspace)
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Switch the active workspace, composing its platform and first session on
+/// first touch. Composition failures (bad cwd, broken recipe) surface as 409.
+pub async fn ConsoleRuntime::switch_workspace(
+  self : ConsoleRuntime,
+  cwd : String,
+) -> Result[String, String] noraise {
+  if self.stopping {
+    return Err("runtime is shutting down")
+  }
+  let normalized = @fs_session.normalize_cwd(cwd)
+  match self.ensure_workspace(normalized) {
+    Err(reason) => Err(reason)
+    Ok(_) => {
       self.active_cwd = normalized
+      activate_handle_events(self.active().active())
       self.emit_active_snapshot()
       Ok(normalized)
     }
@@ -589,6 +616,7 @@ pub async fn ConsoleRuntime::session_catalog_json(
         scope,
         after,
         limit,
+        cache=Some(self.catalog_cache),
       )
   }
 }
@@ -620,14 +648,13 @@ pub async fn ConsoleRuntime::sessions_json(self : ConsoleRuntime) -> Json {
       let id = ids[ids.length() - 1 - index]
       if self.native_ui {
         // Native path: the title comes from the metadata line plus the legacy
-        // first-user line, streamed. `entry` (store.summary -> store.load) would
-        // materialise every listed session, which is exactly the long-session
-        // cost this seam removes.
+        // first-user line, streamed and cached against `(path, size, mtime)`.
         let path = match workspace.catalog.transcript_path(id) {
           Ok(path) => path
           Err(_) => continue
         }
-        let title = match native_replay_title(id, path) {
+        let title = match
+          native_replay_title_cached(self.catalog_cache, id, path) {
           Ok(title) => title
           Err(_) => continue
         }
@@ -850,6 +877,7 @@ pub async fn compose_console_runtime(
     active_cwd: cwd,
     file_index_cache: None,
     replay_cache: NativeReplayCache::new(),
+    catalog_cache: NativeSessionCatalogCache::new(),
     stopping: false,
     composing_handles: 0,
   }
