@@ -420,3 +420,18 @@ func TestCredentialsCommandCarriesOptionalBackend(t *testing.T) {
 		t.Fatalf("explicit backend missing from request: %#v", explicit.args)
 	}
 }
+
+func TestCredentialsCommandCompletionUpdatesTranscriptAndStatus(t *testing.T) {
+	host := &credentialsHost{}
+	m := newModel()
+	m.host = host
+	_ = m.command("/credentials keychain")
+	reqID, ok := host.args["request_id"].(string)
+	if !ok || reqID == "" {
+		t.Fatalf("expected correlated request_id on /credentials: %#v", host.args)
+	}
+	m.applyEvent(event(`{"type":"command.completed","command_id":"credentials","request_id":"` + reqID + `","outcome":{"type":"success","feedback":"Credential storage set to keychain. Restart Cetas to use it."}}`))
+	if m.status != "/credentials complete" || len(m.transcript) == 0 || !strings.Contains(m.transcript[len(m.transcript)-1], "Credential storage set to keychain") {
+		t.Fatalf("/credentials completion not rendered: status=%q transcript=%#v", m.status, m.transcript)
+	}
+}

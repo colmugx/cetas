@@ -139,3 +139,29 @@ async test "Keychain namespaces separate Cetas homes and Memoh without probing r
     _ => fail("unavailable Keychain must not fall back")
   }
 }
+
+///|
+async test "provider_config_source honors injected credential_store under Keychain backend" {
+  let fs = FakeFs()
+  let home = "/keychain-home"
+  write_credential_backend(fs, home~, backend=Keychain)
+  let store = @oauth.InMemoryProviderCredentialStore()
+  let provider_id = @zai_coding_plan.zai_coding_plan_provider_id()
+  store.write(
+    provider_id,
+    @oauth.ProviderCredential::ApiKey(
+      @oauth.ApiKeyCredential(secret="zai-keychain-secret"),
+    ),
+  )
+  let injected : &@oauth.ProviderCredentialStore = store
+  let source = provider_config_source(
+    fs,
+    home~,
+    provider_id~,
+    label="cetas-js",
+    credential_store=Some(injected),
+  )
+  assert_true(source is Some(_))
+  let config = @zai_coding_plan.zai_coding_plan_build_config(source.unwrap())
+  assert_true(config is Some(_))
+}

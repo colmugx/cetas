@@ -26,6 +26,7 @@ pub async fn provider_tool_extensions(
   label~ : String = "cetas-acp",
   group~ : @async.TaskGroup,
   initial_slot_id~ : String,
+  credential_store~ : &@oauth.ProviderCredentialStore? = None,
 ) -> Array[&@posoco.Extension] noraise {
   let exts : Array[&@posoco.Extension] = []
   // GLM Coding Plan: the plan's three official remote MCP servers.
@@ -34,6 +35,7 @@ pub async fn provider_tool_extensions(
     home~,
     provider_id=@zai_coding_plan.zai_coding_plan_provider_id(),
     label~,
+    credential_store~,
   ) catch {
     _ => None
   }
