@@ -15,6 +15,48 @@ import (
 	"github.com/colmugx/cetas/cetas-go/internal/wire"
 )
 
+
+// maybeDispatchInitial drives CLI-supplied `--session <id>` and initial prompt
+// submission once the runtime is attached and ready. If provider setup or a
+// startup/session-switch failure blocks auto-submission, the initial prompt is
+// placed in the composer so it is never lost or sent to the wrong session.
+func (m *model) maybeDispatchInitial() tea.Cmd {
+	if m.host == nil {
+		return nil
+	}
+	if m.needsSetup {
+		m.parkInitialPromptInComposer()
+		return nil
+	}
+	if m.session == "" || m.switchInFlight != "" {
+		return nil
+	}
+	if m.initialSession != "" {
+		target := m.initialSession
+		m.initialSession = ""
+		if target != m.session {
+			m.switchInFlight = target
+			return request(m.host, "switch_session", map[string]any{"id": target})
+		}
+	}
+	if m.initialPrompt != "" && !m.initialDispatched {
+		prompt := m.initialPrompt
+		m.initialPrompt = ""
+		m.initialDispatched = true
+		m.textarea.SetValue(prompt)
+		return m.submitEditor()
+	}
+	return nil
+}
+
+func (m *model) parkInitialPromptInComposer() {
+	if m.initialPrompt != "" && !m.initialDispatched {
+		m.textarea.SetValue(m.initialPrompt)
+		m.initialPrompt = ""
+		m.initialDispatched = true
+	}
+}
+
 func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	// Test/embedded single-event adapters share the production batch reducer.
 	if single, ok := message.(eventResult); ok {
@@ -80,6 +122,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = i18n.T("status.startup_failed")
 			m.startupFailure = msg.err.Error()
 			m.err = m.startupFailure
+			m.parkInitialPromptInComposer()
 			return m, nil
 		}
 		m.startupFailure = ""
@@ -92,6 +135,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.needsSetup {
 			m.needsSetup = true
 			m.status = i18n.T("status.setup_choose_provider")
+			m.parkInitialPromptInComposer()
 			return m, tea.Batch(receive(m.feed), receiveErrors(m.host.Errors()), request(m.host, "providers", map[string]any{}))
 		}
 		m.status = i18n.T("status.ready_lower")
@@ -166,7 +210,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Raw(formatProgramStatus(programStatus{state: "clear"}))
 		}
 		if ready {
-			return m, tea.Batch(receive(m.feed), m.startPagedReplay(), request(m.host, "commands", map[string]any{}))
+			initial := m.maybeDispatchInitial()
+			return m, tea.Batch(receive(m.feed), m.startPagedReplay(), request(m.host, "commands", map[string]any{}), initial)
 		}
 		if switched {
 			// applyEvent already moved onto the target session; settle the departed
@@ -176,7 +221,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.running {
 				m.status = i18n.T("status.ready_lower")
 			}
-			return m, tea.Batch(receive(m.feed), retired, m.startPagedReplay(), request(m.host, "commands", map[string]any{}))
+			initial := m.maybeDispatchInitial()
+			return m, tea.Batch(receive(m.feed), retired, m.startPagedReplay(), request(m.host, "commands", map[string]any{}), initial)
 		}
 		if reject := m.pendingAskReject; reject != "" {
 			m.pendingAskReject = ""
@@ -229,6 +275,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				// instead of waiting for a session.switched that cannot come.
 				m.switchInFlight = ""
 				m.status = i18n.T("status.ready_lower")
+				m.parkInitialPromptInComposer()
 			}
 			return m, nil
 		}
@@ -248,6 +295,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.name == "switch_session" {
 				m.switchInFlight = ""
 				m.status = i18n.T("status.ready_lower")
+				m.parkInitialPromptInComposer()
 			}
 			return m, nil
 		}
@@ -437,16 +485,19 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.modalValues = nil
 				m.providerMethods = map[string][]string{}
 				if m.needsSetup {
-					m.modalPrompt = "First-run setup — choose an authentication provider"
+					m.modalPrompt = "First-run setup: choose a provider to connect"
 				}
 				for _, v := range payload.Providers {
-					m.providerMethods[v.ID] = append([]string(nil), v.Methods...)
 					title := v.Name
 					if title == "" {
 						title = v.ID
 					}
+					m.providerMethods[v.ID] = v.Methods
 					if v.SignedIn {
-						title += " (signed in)"
+						title = "● " + title
+					}
+					if len(v.Methods) > 0 {
+						title += " (" + strings.Join(v.Methods, "/") + ")"
 					}
 					m.modalItems = append(m.modalItems, title)
 					m.modalValues = append(m.modalValues, v.ID)
@@ -495,11 +546,13 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.reasoning = ""
 				m.running = false
 				m.followups = nil
-				return m, tea.Batch(retired, m.startPagedReplay(), request(m.host, "commands", map[string]any{}))
+				initial := m.maybeDispatchInitial()
+				return m, tea.Batch(retired, m.startPagedReplay(), request(m.host, "commands", map[string]any{}), initial)
 			}
 			m.switchInFlight = ""
 			m.status = i18n.T("status.ready_lower")
 			m.err = "invalid session switch reply"
+			m.parkInitialPromptInComposer()
 			return m, nil
 		}
 		if msg.name == "switch_workspace" {
@@ -582,7 +635,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				firstAttach := m.session == ""
 				m.session = snapshot.SessionID
 				if firstAttach {
-					return m, tea.Batch(m.startPagedReplay(), request(m.host, "commands", map[string]any{}))
+					initial := m.maybeDispatchInitial()
+					return m, tea.Batch(m.startPagedReplay(), request(m.host, "commands", map[string]any{}), initial)
 				}
 			}
 		}

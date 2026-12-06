@@ -146,6 +146,42 @@ export function parseCetasJsCli(argv: readonly string[]): ParsedCetasJsCli {
   };
 }
 
+export interface InitialLaunchTarget {
+  submit(prompt: string): Promise<void>;
+  surfaceNotice?(message: string): void;
+  resumeSession?(sessionId: string): void;
+  editor?: { setText(text: string): void };
+  tui?: { requestRender(): void };
+}
+
+/**
+ * Drive CLI-supplied `--session <id>` resume and initial prompt submission
+ * once `TerminalShell.start()` has settled. When `snapshot?.state === "ready"`,
+ * the prompt is submitted automatically as Turn 1; when provider setup is
+ * required (`needs_setup`), the prompt is parked in the editor so it is not
+ * lost.
+ */
+export function dispatchInitialCetasJsLaunch(
+  shell: InitialLaunchTarget,
+  cli: Extract<ParsedCetasJsCli, { readonly kind: "tui" }>,
+  snapshot?: { readonly state?: string },
+): void {
+  if (cli.initialSessionId !== undefined && typeof shell.resumeSession === "function") {
+    shell.resumeSession(cli.initialSessionId);
+  }
+  if (cli.initialPrompt !== undefined && cli.initialPrompt.length > 0) {
+    if (snapshot?.state === "ready") {
+      void shell.submit(cli.initialPrompt).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        shell.surfaceNotice?.(`initial prompt failed: ${message}`);
+      });
+    } else {
+      shell.editor?.setText(cli.initialPrompt);
+      shell.tui?.requestRender();
+    }
+  }
+}
+
 /**
  * Shared host-config assembly for the cetas-js entry points (host.ts,
  * smoke.ts): process working directory, user home, and permission posture.
