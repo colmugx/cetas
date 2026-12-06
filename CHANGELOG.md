@@ -2,6 +2,60 @@
 
 Entries in this file are written by `scripts/release.py` at release time, as `## X.Y.Z (YYYY-MM-DD)` sections ordered newest first.
 
+## 0.14.0 (2026-12-06)
+
+## General
+
+### Feats
+
+- Credential problems now fail with an actionable message that names the settings file that could not be read, instead of a vague "login failed" style error.
+
+## Native Ver.（cetas-go）
+
+### Feats
+
+- Sessions on the same machine can now find and talk to each other.
+- `/peer` reviews cross-session mail that policy parked for you, and only you can release it into the session or discard it; the agent itself has no way to approve its own inbound mail.
+- Inbound cross-session mail honours a policy you set in `~/.cetas/settings.json` (`cross_session_inbound`: accept, hold, or refuse).
+- `/credentials` chooses where provider credentials live — a plain file or the macOS Keychain — and works before any model is configured, so a broken backend can be cured before the first login.
+- The agent can recall earlier work: it can search your past sessions and read a bounded window around a match, so a fresh session no longer starts from zero.
+- Images attached with `@path` mentions or pasted from the clipboard are now actually delivered to OpenAI models that declare image input, and survive context compaction.
+
+### Fixes
+
+- The screen no longer stays garbled after a lock screen or display switch: regaining focus re-queries the terminal grid, an unchanged-size resize forces a repaint, and `Ctrl+L` forces one on demand.
+- Resyncing a session whose event cursor jumped no longer deadlocks the terminal — the transcript recovers instead of freezing.
+- Prompts you queued as follow-ups are returned to the composer when a turn fails or is cancelled, instead of being silently dropped.
+- Markdown rendering is prepared in the background after startup, so the first screen appears without waiting for the renderer.
+
+## NPM Ver.（cetas-js）
+
+### Feats
+
+- `/peer` lists cross-session mail held for you and releases or discards one entry — the same cross-session messaging and bounded delegation available in the native build, interoperating with it.
+- `/credentials` switches credential storage between a file and the macOS Keychain, with the native Keychain module shipped in the npm bundle and reported as unavailable (never silently downgraded) on other platforms.
+- The agent can search and read past sessions to recover earlier decisions, and those tools are protected from being shadowed by pi or MCP tools with the same name.
+- Images attached with `@path` reach OpenAI models that declare image input and are preserved across compaction.
+
+### Fixes
+
+- A supported locale found in `LC_ALL` / `LC_MESSAGES` / `LANG` is now actually used; previously an unsupported first value (for example `C.UTF-8` alongside a Chinese `LANG`) masked it and forced an English UI.
+- The peer owner lease on Linux now uses the correct exclusive-lock flag and verifies the claim from a second handle, so a broken runtime is reported instead of two sessions believing they own the same session.
+
+## ACP Ver.（cetas-acp）
+
+### Feats
+
+- Credential reads now go through the storage backend you selected, so logins kept in the macOS Keychain are picked up by editor-driven sessions instead of only file storage working.
+- The agent can search and read past sessions when answering from an editor, so it can ground itself in earlier work.
+- Image prompts sent from the editor reach OpenAI models that declare image input.
+
+## Run Ver.（cetas-run）
+
+### Feats
+
+- `cetas-run` login writes credentials through the selected backend, so a login done with Keychain storage is reused instead of being duplicated into the file store.
+
 ## 0.13.0 (2026-11-27)
 
 ## Native Ver.（cetas-go）

@@ -20,7 +20,7 @@ import (
 	"github.com/colmugx/cetas/cetas-go/internal/tui"
 )
 
-var version = "0.13.0"
+var version = "0.14.0"
 
 const usage = `Cetas agent
 
