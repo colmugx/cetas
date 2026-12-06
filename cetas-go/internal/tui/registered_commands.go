@@ -380,6 +380,7 @@ func (m *model) handleCommandCompletion(raw json.RawMessage) {
 		m.status = "/" + data.CommandID + " complete"
 		if data.Outcome.Feedback != "" {
 			m.transcript = append(m.transcript, ui.SanitizeSGR(data.Outcome.Feedback))
+			m.refreshTranscript()
 		}
 	case "failure":
 		m.err = "/" + data.CommandID + ": " + data.Outcome.Reason

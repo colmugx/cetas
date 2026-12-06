@@ -219,6 +219,7 @@ pub fn cetas_js_runtime_create_agent(
                 home=runtime.config.home,
                 group~,
                 initial_slot_id=model.manager_control().active_selection().model_id,
+                credential_store=Some(cred_store),
               ) {
               exts.push(ext)
             }
