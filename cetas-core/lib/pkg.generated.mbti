@@ -8,9 +8,11 @@ import {
   "colmugx/posoco-ext-custom",
   "colmugx/posoco-ext-fs-session",
   "colmugx/posoco-ext-kind",
+  "colmugx/posoco-ext-magpie",
   "colmugx/posoco-ext-permission",
   "colmugx/posoco-ext-profiles",
   "colmugx/posoco-ext-ratelimit",
+  "colmugx/posoco-ext-skills",
   "colmugx/posoco-ext-subagent",
   "colmugx/posoco-ext-workspace",
   "colmugx/posoco-kit-model-management",
@@ -30,6 +32,10 @@ import {
 }
 
 // Values
+pub const MAGPIE_PICKER_PROVIDER : String = "magpie"
+
+pub const MAGPIE_PROVIDER_ID : String = "magpie"
+
 pub const PEER_DELEGATE_MAX_OUTPUT : Int32 = 16384
 
 pub fn all_api_key_factories(@devkit.ExtContext, Map[String, @json.Json]) -> Array[&@posoco-kit-provider.ApiKeyFactory]
@@ -42,13 +48,23 @@ pub fn auth_message_json(@ext-oauth.AuthMessage) -> String
 
 pub fn auth_prompt_json(@ext-oauth.AuthPromptRequest) -> String
 
+pub fn bind_magpie_manager(MagpieHostSettings, transport? : &@posoco-ext-magpie.MagpieTransport?, manifest_id? : String) -> MagpieBinding raise @error.CompositionError
+
 pub async fn build_cetas_platform(home~ : String, cwd~ : String, &@posoco-ext-workspace.WorkspaceFs, permission_mode~ : @posoco-ext-permission.PermissionMode, mcp_group? : @async.TaskGroup?, label? : String, warn? : async (String) -> Unit noraise) -> CetasPlatform raise @error.CompositionError
 
 pub fn build_cetas_router(platform~ : CetasPlatform, events? : @events.Events?, transient_retry? : @ext-llm.TransientRetryPolicy?) -> @ext-llm.RouterModelPort raise @error.CompositionError
 
 pub async fn build_cetas_session(platform~ : CetasPlatform, cwd~ : String, router? : @ext-llm.RouterModelPort?, model_manager? : CetasModelManager?, session_backend? : CetasSessionBackend?, transient_retry? : @ext-llm.TransientRetryPolicy?, approval? : &@posoco-ext-permission.ApprovalSource?, ui? : &@port.UiPort?, client_exts? : Array[&@port.Extension], policy_exts? : Array[&@port.Extension], events_exts? : ((@posoco.EventSystem) -> Array[&@port.Extension])?, feature_exts? : Array[&@port.Extension], tool_plane_group? : @async.TaskGroup?, prompt_suffix? : String?, session_fs? : &@posoco-ext-workspace.WorkspaceFs?, ratelimit_probe_ms? : Int64?, ratelimit_max_probe_ms? : Int64?, label? : String, warn? : async (String) -> Unit noraise) -> CetasSession raise @error.CompositionError
 
+pub async fn build_cetas_skills(ctx~ : HostContext, manuals~ : Array[@posoco-ext-skills.SkillDescriptor], requested? : Array[String]?) -> &@port.Extension? raise @error.CompositionError
+
+pub fn build_cetas_tools(ctx~ : HostContext, Array[String], question? : &@posoco-ext-askquestion.QuestionEndpoint?, askquestion_async_timeout? : Bool, ps1_exe? : String?, host_group? : @async.TaskGroup?) -> Array[&@port.Extension] raise @error.CompositionError
+
+pub async fn build_compiled_recipe_features(ctx~ : HostContext, names~ : Array[String], capability_packages~ : Map[String, String], host_group? : @async.TaskGroup?, profile_activation_sink? : &@posoco-ext-profiles.ProfileActivationSink?, extra_deferred_owners? : Array[String], extra_episodic? : Array[&@port.Extension], host_help_note? : String?, host_version_note? : String?, askquestion? : @posoco-ext-askquestion.AskQuestionTools?, include_default_askquestion? : Bool, ps1_exe? : String?) -> Array[&@port.Extension] raise @error.CompositionError
+
 pub fn build_provider_catalog(&@posoco-kit-provider.ProviderFactory, ProviderCredentialSnapshot, cached_models? : @json.Json?) -> @posoco-kit-provider.ProviderModelCatalog? raise @error.CompositionError
+
+pub fn canonical_cetas_tool_name(String) -> String
 
 pub fn catalog_model_records(@posoco-kit-provider.ProviderModelCatalog) -> @json.Json
 
@@ -72,15 +88,23 @@ pub fn cetas_roster_hosts() -> Array[String]
 
 pub fn cetas_shared_capabilities() -> Array[CetasCapability]
 
+pub fn cetas_skills_config() -> @posoco-ext-skills.SkillsConfig
+
 pub fn cetas_skills_max_instruction_chars() -> Int32
 
 pub fn cetas_subagent_extra_kinds(Array[@posoco-ext-kind.KindSpec]) -> Array[@posoco-ext-kind.KindSpec]
 
 pub fn cetas_system_prompt(cwd~ : String) -> String
 
+pub fn cetas_tool_names() -> Array[String]
+
 pub async fn child_context_extension(&@posoco-ext-workspace.WorkspaceFs, home~ : String, cwd~ : String) -> &@port.Extension
 
 pub fn child_io_extension(id~ : String, store~ : &@port.SessionPort, observers~ : Array[&@port.Observer]) -> &@port.Extension
+
+pub fn command_def_to_json(@port.CommandDef) -> @json.Json
+
+pub fn command_outcome_to_json(@port.CommandOutcome) -> @json.Json
 
 pub fn compatible_provider_factories(Map[String, @json.Json], @devkit.ExtContext) -> Array[@posoco-ext-custom.CustomProvider]
 
@@ -89,6 +113,8 @@ pub fn compose_cetas_agent(session~ : CetasSession, tail_exts? : Array[&@port.Ex
 pub fn compose_cetas_subagent_catalog(@posoco-ext-kind.KindCatalog, (String) -> String) -> @posoco-ext-kind.KindCatalog
 
 pub fn compose_cetas_subagents(catalog~ : @posoco-ext-kind.KindCatalog, config~ : @posoco-kit-subagent.SubagentConfig, parent_selection~ : () -> (String, String?), build_composer~ : (@posoco-ext-subagent.ParentQuestionChannel) -> &@posoco-ext-subagent.ChildComposer, observers? : Array[(@posoco-kit-subagent.SubagentEvent) -> Unit], auto_wakeup? : Bool) -> CetasSubagentSurface
+
+pub async fn compose_skills_catalog(&@posoco-ext-workspace.WorkspaceFs, String, String, manuals~ : Array[@posoco-ext-skills.SkillDescriptor]) -> @posoco-ext-skills.SkillCatalog noraise
 
 pub fn credentials_path(String) -> String
 
@@ -116,11 +142,17 @@ pub fn login_outcome_json(LoginOutcome) -> String
 
 pub async fn login_provider(String, String, settings? : Map[String, @json.Json], device_id? : String, &@ext-oauth.AuthInteraction, &@ext-oauth.AuthPromptInteraction) -> LoginOutcome raise @error.CommandError
 
+pub fn magpie_setup_entry_json(MagpieBinding) -> @json.Json
+
+pub fn manager_choice_id(ModelManagerFace) -> String
+
 pub fn mcp_config_path(String) -> String
 
 pub fn merge_active_decision_model_selection(@json.Json, ActiveDecisionSelection?) -> @json.Json raise @error.CompositionError
 
 pub fn merge_active_model_selection(@json.Json, ActiveModelSelection) -> @json.Json raise @error.CompositionError
+
+pub fn merge_magpie_address(@json.Json, origin~ : String, manifest_id? : String) -> @json.Json raise @error.CompositionError
 
 pub fn merge_model_list_cache(@json.Json, String, @json.Json) -> @json.Json
 
@@ -148,9 +180,13 @@ pub fn parse_model_list_cache(@json.Json) -> Map[String, @json.Json]
 
 pub fn parse_model_manager_choice(@json.Json) -> String raise @error.CompositionError
 
+pub fn parse_peer_host_outcome(@json.Json, protocol_category~ : String) -> @kernel.ToolOutcome
+
 pub fn parse_refresh_provider_ids(String) -> Array[String]? raise @error.CompositionError
 
 pub fn parse_settings_json(String, manifest_id~ : String) -> @json.Json raise @error.CompositionError
+
+pub fn peer_request_of(@port.ToolCallContext) -> @json.Json
 
 pub async fn provider_config_source(&@posoco-ext-workspace.WorkspaceFs, home~ : String, provider_id~ : String, label? : String) -> @posoco-kit-provider.ProviderConfigSource? raise @error.CompositionError
 
@@ -160,6 +196,8 @@ pub fn provider_setup_json(Array[@posoco-kit-provider.ProviderModelCatalog], set
 
 pub async fn provider_tool_extensions(&@posoco-ext-workspace.WorkspaceFs, home~ : String, label? : String, group~ : @async.TaskGroup, initial_slot_id~ : String) -> Array[&@port.Extension] noraise
 
+pub fn publish_manager_status(@events.Events?, segment~ : String, priority~ : Int32, value~ : String) -> Unit
+
 pub async fn read_active_decision_model_selection(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> ActiveDecisionSelection? raise @error.CompositionError
 
 pub async fn read_active_model_selection(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> ActiveModelSelection? raise @error.CompositionError
@@ -167,6 +205,8 @@ pub async fn read_active_model_selection(&@posoco-ext-workspace.WorkspaceFs, hom
 pub async fn read_credential_backend(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> @posoco-ext-credentials.CredentialBackend raise @error.CompositionError
 
 pub async fn read_credential_snapshot(&@ext-oauth.ProviderCredentialStore, Array[&@posoco-kit-provider.ProviderFactory], settings~ : Map[String, @json.Json], label? : String) -> ProviderCredentialSnapshot raise @error.CompositionError
+
+pub async fn read_magpie_host_settings(&@posoco-ext-workspace.WorkspaceFs, home~ : String, cred_store~ : &@ext-oauth.ProviderCredentialStore, manifest_id? : String, warn~ : async (String) -> Unit noraise) -> MagpieHostSettings? raise @error.CompositionError
 
 pub async fn read_model_list_cache(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> Result[Map[String, @json.Json], String] noraise
 
@@ -198,6 +238,8 @@ pub fn sessions_dir(String) -> String
 
 pub fn settings_path(String) -> String
 
+pub fn shell_platform_is_windows() -> Bool
+
 pub fn sidecar_path(String, String) -> String?
 
 pub fn source_for_factory(&@posoco-kit-provider.ProviderFactory, ProviderCredentialSnapshot, cached_models? : @json.Json?) -> @posoco-kit-provider.ProviderConfigSource
@@ -208,11 +250,15 @@ pub fn subagent_settings_from_json(String) -> (@posoco-kit-subagent.SubagentConf
 
 pub fn swap_platform_catalog(Array[@posoco-kit-provider.ProviderModelCatalog], String, @posoco-kit-provider.ProviderModelCatalog) -> Unit
 
+pub async fn test_magpie_connection(origin~ : String, key~ : String, manifest_id? : String) -> Unit raise @error.CompositionError
+
 pub fn try_build_provider_catalog(&@posoco-kit-provider.ProviderFactory, ProviderCredentialSnapshot, cached_models? : @json.Json?) -> Result[@posoco-kit-provider.ProviderModelCatalog?, @error.CompositionError]
 
 pub async fn update_session_sidecar(&@posoco-ext-workspace.WorkspaceFs, home~ : String, session_id~ : String, live_cwd~ : String, model~ : String, effort~ : String?, fresh_mcp_names~ : Array[String], persist_lock? : @async.Mutex?, label? : String, warn? : async (String) -> Unit noraise) -> Unit noraise
 
 pub fn valid_provider_id(String) -> Bool
+
+pub fn validate_magpie_origin(String, manifest_id? : String) -> String raise @error.CompositionError
 
 pub fn validate_provider_settings(Map[String, @json.Json], Array[&@posoco-kit-provider.ProviderFactory]) -> Unit raise @error.CompositionError
 
@@ -223,6 +269,8 @@ pub async fn write_active_decision_model_selection(&@posoco-ext-workspace.Worksp
 pub async fn write_active_model_selection(&@posoco-ext-workspace.WorkspaceFs, home~ : String, ActiveModelSelection) -> Unit raise @error.CompositionError
 
 pub async fn write_credential_backend(&@posoco-ext-workspace.WorkspaceFs, home~ : String, backend~ : @posoco-ext-credentials.CredentialBackend) -> Unit raise @error.CompositionError
+
+pub async fn write_magpie_address(&@posoco-ext-workspace.WorkspaceFs, home~ : String, origin~ : String, manifest_id? : String) -> Unit raise @error.CompositionError
 
 pub async fn write_model_list_cache(&@posoco-ext-workspace.WorkspaceFs, home~ : String, String, @json.Json) -> Unit raise @error.CompositionError
 
@@ -400,6 +448,41 @@ pub(all) struct LoginOutcome {
   feedback : String
   credential : @ext-oauth.ProviderCredential
 }
+
+pub(all) struct MagpieBinding {
+  runtime : @posoco-ext-magpie.MagpieRuntime
+  config : @posoco-ext-magpie.MagpieConfig
+  transport : &@posoco-ext-magpie.MagpieTransport
+}
+
+pub(all) struct MagpieHostSettings {
+  base_url : String?
+  enabled : Bool
+  gateway_key : String?
+  model : String?
+  effort : String?
+}
+
+pub(all) enum ModelManagerFace {
+  Providers(@ext-llm.RouterModelPort)
+  Magpie(MagpieBinding)
+}
+pub fn ModelManagerFace::manager_accepts_legacy_selection(Self) -> Bool
+pub fn ModelManagerFace::manager_active_effort(Self) -> String?
+pub fn ModelManagerFace::manager_active_model_id(Self) -> String
+pub fn ModelManagerFace::manager_catalog_entries_json(Self) -> Array[@json.Json]
+pub fn ModelManagerFace::manager_catalog_slots_json(Self) -> Array[@json.Json]
+pub fn ModelManagerFace::manager_control(Self) -> &@posoco-kit-model-management.ModelManagerControl
+pub fn ModelManagerFace::manager_extension(Self) -> &@port.Extension
+pub async fn ModelManagerFace::manager_intercept_model_command(Self, @posoco.Agent, String, @json.Json) -> @port.CommandOutcome? raise @error.CommandError
+pub fn ModelManagerFace::manager_pending_note(Self) -> String
+pub fn ModelManagerFace::manager_port(Self) -> &@port.ModelPort
+pub fn ModelManagerFace::manager_publish_status(Self, @events.Events?) -> Unit
+pub fn ModelManagerFace::manager_select(Self, model? : String, effort? : String) -> Unit raise @error.CommandError
+pub fn ModelManagerFace::manager_status_json(Self) -> @json.Json
+pub fn ModelManagerFace::manager_subagent_extension(Self, spec_slot~ : String, spec_effort~ : String?, child_manifest_id? : String) -> &@port.Extension raise @posoco-ext-subagent.ComposerError
+pub fn ModelManagerFace::manager_supports_images(Self) -> Bool
+pub fn ModelManagerFace::manager_ticket_model_catalog_json(Self) -> @json.Json
 
 pub(all) struct PersistedRewindPoint {
   message_index : Int32
