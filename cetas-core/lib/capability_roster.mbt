@@ -78,6 +78,7 @@ pub fn cetas_host_capabilities(host : String) -> Array[CetasCapability] {
       // hosts have not opted into it. These entries aren't recipe-built.
       let entries = [
         capability("herdr", "posoco/ext-herdr", None),
+        capability("rex", "colmugx/posoco-ext-rex", None),
         capability("mcp", "colmugx/posoco-ext-mcp", None),
         capability("plan", "colmugx/posoco-ext-plan", None),
       ]
@@ -106,7 +107,11 @@ pub fn cetas_host_capabilities(host : String) -> Array[CetasCapability] {
         capability("lody", "colmugx/posoco-kit-lody", None),
         capability("paseo", "colmugx/posoco-kit-paseo", None),
       ]
-    "run" => [capability("herdr", "posoco/ext-herdr", None)]
+    "run" =>
+      [
+        capability("herdr", "posoco/ext-herdr", None),
+        capability("rex", "colmugx/posoco-ext-rex", None),
+      ]
     // The web host composes through the console core, so it inherits the
     // console-assembled rows. Presence stays off (the host does not set
     // `herdr_presence`) and the native-only delegation rows need the terminal
@@ -216,6 +221,21 @@ test "roster: only the js surface carries the js-only capabilities" {
   assert_true(cetas_capability_package("native", "plan") is Some(_))
   assert_true(cetas_capability_package("native", "mcp") is Some(_))
   assert_true(cetas_capability_package("run", "stats") is None)
+}
+
+///|
+test "roster: terminal and run surfaces compose both herdr and rex presence" {
+  for host in ["js", "native", "run"] {
+    assert_eq(cetas_capability_package(host, "herdr"), Some("posoco/ext-herdr"))
+    assert_eq(
+      cetas_capability_package(host, "rex"),
+      Some("colmugx/posoco-ext-rex"),
+    )
+  }
+  for host in ["acp", "web"] {
+    assert_true(cetas_capability_package(host, "herdr") is None)
+    assert_true(cetas_capability_package(host, "rex") is None)
+  }
 }
 
 ///|

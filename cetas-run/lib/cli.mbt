@@ -4,12 +4,12 @@
 ///   cetas-run [--model <id>] [--effort <level>] [--session <id>]
 ///                  [--yolo | --permission <readonly|workspace_write|interactive|auto>]
 ///                  [--stream] [--verbose] [--show-thinking] [--jsonl]
-///                  [-- "<task>"]
+///                  [(-p | --prompt) "<task>" | -- "<task>"]
 ///
 /// One invocation = one user turn: `--yolo` and `--permission` are mutually
-/// exclusive; `--` ends the flags — every argv after it is THE task (when
-/// absent, one line is read on stdin). Text modes keep stdout answer-only —
-/// `--stream` delivers the
+/// exclusive; `--` ends the flags — every argv after it is THE task (or
+/// `-p`/`--prompt <task>` before `--`; when absent, one line is read on
+/// stdin). Text modes keep stdout answer-only — `--stream` delivers the
 /// answer as live text deltas, `--verbose` routes the jsonl-shaped event log
 /// to stderr, `--show-thinking` routes reasoning to stderr. `--jsonl` wins
 /// stdout over all three (the event stream is its machine contract);
@@ -48,8 +48,8 @@ pub(all) struct RunCli {
   show_thinking : Bool
   /// Explicit permission mode; None falls back to the default posture.
   permission_mode : @permission.PermissionMode?
-  /// THE task (argv after `--`, joined with spaces); "" = read one line
-  /// from stdin instead.
+  /// THE task (from `-p`/`--prompt` or argv after `--`, joined with spaces);
+  /// "" = read one line from stdin instead.
   task : String
 }
 
@@ -79,6 +79,7 @@ pub fn parse_run_cli(argv : Array[String]) -> Result[RunCli, String] {
   let mut stream = false
   let mut show_thinking = false
   let mut permission_mode : @permission.PermissionMode? = None
+  let mut prompt_flag_task : String? = None
   let mut task = ""
   let mut i = 0
   let mut after_task_marker = false
@@ -88,6 +89,17 @@ pub fn parse_run_cli(argv : Array[String]) -> Result[RunCli, String] {
       task = if task == "" { arg } else { task + " " + arg }
     } else if arg == "--" {
       after_task_marker = true
+    } else if arg == "-p" || arg == "--prompt" {
+      i += 1
+      if i >= argv.length() {
+        return Err("\{arg} requires a value (<task>)")
+      }
+      if argv[i] == "--" {
+        return Err(
+          "\{arg} requires a value (<task>); '--' starts the task — put the value before it",
+        )
+      }
+      prompt_flag_task = Some(argv[i])
     } else if arg == "--model" {
       i += 1
       if i >= argv.length() {
@@ -150,7 +162,7 @@ pub fn parse_run_cli(argv : Array[String]) -> Result[RunCli, String] {
             "unknown permission mode '\{argv[i]}': expected readonly|workspace_write|interactive|auto",
           )
       }
-    } else if arg.has_prefix("--") {
+    } else if arg.has_prefix("-") {
       return Err("unknown flag: \{arg}")
     } else {
       return Err(
@@ -161,6 +173,15 @@ pub fn parse_run_cli(argv : Array[String]) -> Result[RunCli, String] {
   }
   if yolo && permission_mode is Some(_) {
     return Err("--yolo and --permission are mutually exclusive")
+  }
+  match prompt_flag_task {
+    Some(p) => {
+      if after_task_marker && task != "" {
+        return Err("--prompt (-p) and '-- <task>' are mutually exclusive")
+      }
+      task = p
+    }
+    None => ()
   }
   Ok({
     model,

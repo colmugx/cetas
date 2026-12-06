@@ -7,7 +7,7 @@
  * into an interactive coding-agent surface.
  *
  * Usage:
- *   bun host.ts
+ *   bun host.ts [flags] [prompt...]
  */
 
 import { ProcessTerminal } from "@earendil-works/pi-tui";
@@ -15,6 +15,7 @@ import { resolveLocale, setLocale } from "./src/i18n/index.ts";
 import { TuiAltScreen } from "@earendil-works/pi-tui";
 
 import { buildCetasHostConfig, CetasApplication, type CetasHostConfig } from "./src/app/index.ts";
+import { CETAS_JS_USAGE, parseCetasJsCli, type ParsedCetasJsCli } from "./src/app/host-config.ts";
 import { bootstrapSettings } from "./src/app/settings-bootstrap.ts";
 import { runUpdateCheck, updateNoticeMessage } from "./src/app/update-check.ts";
 import { cetasVersion, detectChannel, detectPackageManager } from "./src/app/version.ts";
@@ -36,15 +37,27 @@ const onUnhandledFault = installHostFaultHandler((outputBroken) => {
 });
 
 async function main(): Promise<void> {
-  setLocale(resolveLocale());
   const versionInfo = {
     version: cetasVersion(),
     channel: detectChannel(),
     manager: detectPackageManager(),
   };
-  if (process.argv.includes("--version")) {
-    console.log(`cetas-js ${versionInfo.version} (${versionInfo.channel})`);
-    return;
+  let cli: ParsedCetasJsCli;
+  try {
+    cli = parseCetasJsCli(process.argv.slice(2));
+    if (cli.kind === "version") {
+      console.log(`cetas-js ${versionInfo.version} (${versionInfo.channel})`);
+      return;
+    }
+    if (cli.kind === "help") {
+      console.log(CETAS_JS_USAGE);
+      return;
+    }
+    setLocale(resolveLocale());
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`cetas-js: ${message}\n\n${CETAS_JS_USAGE}`);
+    process.exit(2);
   }
   // Distribution label for the agent-facing version line: the release
   // channel calls itself a binary; npm/dev keep their own names.
@@ -54,7 +67,7 @@ async function main(): Promise<void> {
     versionNote,
   });
   await bootstrapSettings(config.home);
-  const sessionId = newSessionId();
+  const sessionId = cli.initialSessionId ?? newSessionId();
   // The shell is constructed before the agent exists, so it receives the
   // mutable Map and the active bridge's catalog is merged in on every state
   // change (first "ready" publication and later recompositions). Tool rows
@@ -103,6 +116,8 @@ async function main(): Promise<void> {
     home: config.home,
     maxToolRounds: config.maxToolRounds,
     initialSessionId: sessionId,
+    ...(cli.initialPrompt !== undefined ? { initialPrompt: cli.initialPrompt } : {}),
+    ...(cli.initialSessionId !== undefined ? { resumeInitialSession: true } : {}),
     toolLabels,
     versionInfo,
     openBoardUrl: openInBrowser,

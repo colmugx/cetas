@@ -79,9 +79,13 @@ pub async fn CetasRunHost::CetasRunHost(
     mcp_group~,
   )
   let client_exts : Array[&@posoco.Extension] = []
-  // Headless reports presence to herdr when running inside a pane.
+  // Headless reports presence to herdr and rex when running inside a managed pane/block.
   if detect_herdr {
     match @herdr.HerdrReporter::detect() {
+      Some(reporter) => client_exts.push(reporter as &@posoco.Extension)
+      None => ()
+    }
+    match @rex.RexReporter::detect() {
       Some(reporter) => client_exts.push(reporter as &@posoco.Extension)
       None => ()
     }

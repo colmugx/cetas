@@ -41,4 +41,5 @@ import {
   "colmugx/posoco-ext-handoff@0.1.0",
   "colmugx/posoco-ext-lazytools@0.2.0",
   "posoco/ext-herdr@0.1.0",
+  "colmugx/posoco-ext-rex@0.1.0",
 }

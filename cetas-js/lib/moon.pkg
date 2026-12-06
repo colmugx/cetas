@@ -27,6 +27,7 @@ import {
   "colmugx/posoco-ext-skills" @skills,
   "colmugx/posoco-ext-askquestion" @askquestion,
   "posoco/ext-herdr" @herdr,
+  "colmugx/posoco-ext-rex" @rex,
   "colmugx/cetas-core/mcp_host",
   "colmugx/posoco-ext-magpie" @magpie,
   "colmugx/posoco-ext-mcp" @mcp,

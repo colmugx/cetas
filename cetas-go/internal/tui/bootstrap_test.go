@@ -7,6 +7,21 @@ import (
 	"testing"
 )
 
+func runCommandBatch(cmd tea.Cmd) {
+	var walk func(tea.Cmd)
+	walk = func(next tea.Cmd) {
+		if next == nil {
+			return
+		}
+		if batch, ok := next().(tea.BatchMsg); ok {
+			for _, child := range batch {
+				walk(child)
+			}
+		}
+	}
+	walk(cmd)
+}
+
 func TestBootstrapProviderPickerWithEmptySession(t *testing.T) {
 	m := newModel()
 	m.needsSetup = true
@@ -63,5 +78,78 @@ func TestBootstrapFailureIsVisibleWithoutSecretDisclosure(t *testing.T) {
 	}
 	if strings.Contains(m.View().Content, "private-key-should-not-be-displayed") {
 		t.Fatal("internal startup detail leaked into UI")
+	}
+}
+
+func TestDirectMessageStartupAutoSubmitsOnceRuntimeAttaches(t *testing.T) {
+	host := &sessionCatalogHost{}
+	m := NewWithOptions(nil, "0.14.0", LaunchOptions{
+		InitialPrompt: "audit auth concurrency",
+	}).(model)
+	m.host = host
+
+	next, cmd := m.Update(commandResult{
+		name:    "runtime_state",
+		payload: json.RawMessage(`{"session_id":"cetas-boot-1","status":"ready"}`),
+	})
+	m = next.(model)
+	runCommandBatch(cmd)
+
+	if !m.running {
+		t.Fatal("expected initial prompt to start a turn automatically")
+	}
+	if !host.sent("turn_start") {
+		t.Fatalf("expected turn_start request, got calls: %#v", host.commands())
+	}
+}
+
+func TestDirectMessageStartupSwitchesToInitialSessionBeforeSubmitting(t *testing.T) {
+	host := &sessionCatalogHost{}
+	m := NewWithOptions(nil, "0.14.0", LaunchOptions{
+		InitialSession: "cetas-target-9",
+		InitialPrompt:  "continue step 2",
+	}).(model)
+	m.host = host
+
+	next, cmd := m.Update(commandResult{
+		name:    "runtime_state",
+		payload: json.RawMessage(`{"session_id":"cetas-default-1","status":"ready"}`),
+	})
+	m = next.(model)
+	runCommandBatch(cmd)
+
+	if !host.sent("switch_session") {
+		t.Fatalf("expected switch_session to target session first, got: %#v", host.commands())
+	}
+	if host.sent("turn_start") {
+		t.Fatal("must not submit initial prompt before switch_session completes")
+	}
+
+	next, cmd = m.Update(commandResult{
+		name:    "switch_session",
+		payload: json.RawMessage(`{"session_id":"cetas-target-9","status":"ready"}`),
+	})
+	m = next.(model)
+	runCommandBatch(cmd)
+
+	if m.session != "cetas-target-9" || !m.running || !host.sent("turn_start") {
+		t.Fatalf("expected turn_start on cetas-target-9 after switch, session=%q running=%v calls=%#v", m.session, m.running, host.commands())
+	}
+}
+
+func TestDirectMessageStartupParksPromptInComposerOnNeedsSetupOrFailedSwitch(t *testing.T) {
+	host := &sessionCatalogHost{}
+	m := NewWithOptions(nil, "0.14.0", LaunchOptions{
+		InitialPrompt: "keep this prompt safe",
+	}).(model)
+	m.host = host
+	m.needsSetup = true
+	m.parkInitialPromptInComposer()
+
+	if got := m.textarea.Value(); got != "keep this prompt safe" {
+		t.Fatalf("expected prompt parked in composer during setup, got %q", got)
+	}
+	if host.sent("turn_start") {
+		t.Fatal("must not submit prompt when setup is required")
 	}
 }
