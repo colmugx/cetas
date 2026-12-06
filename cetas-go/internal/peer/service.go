@@ -2,7 +2,9 @@ package peer
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -97,22 +99,32 @@ type Config struct {
 	// Delegate runs a bounded task under local permissions. Nil means the
 	// delegate capability is not advertised.
 	Delegate func(context.Context, Message, DelegateBudget) (string, error)
+	// OnSessionEvent receives real-time turn/transcript synchronization frames
+	// broadcast by another local Cetas process occupying the same session.
+	OnSessionEvent func(eventJSON []byte)
 }
 
 // Service is one live peer endpoint. It does not run an Agent; the host's
 // Deliver callback is the only path into a session.
 type Service struct {
-	registry   *Registry
-	lease      *peertransport.Lease
-	listener   net.Listener
-	policy     Policy
-	descriptor Descriptor
-	deliver    func(context.Context, Message, string) bool
-	delegate   func(context.Context, Message, DelegateBudget) (string, error)
+	registry       *Registry
+	lease          *peertransport.Lease
+	listener       net.Listener
+	occKey         string
+	occLease       *peertransport.Lease
+	occListener    net.Listener
+	policy         Policy
+	descriptor     Descriptor
+	deliver        func(context.Context, Message, string) bool
+	delegate       func(context.Context, Message, DelegateBudget) (string, error)
+	onSessionEvent func(eventJSON []byte)
 
-	acceptDone chan struct{}
-	closeOnce  sync.Once
-	closed     atomic.Bool
+	acceptDone    chan struct{}
+	occAcceptDone chan struct{}
+	syncOut       chan []byte
+	syncDone      chan struct{}
+	closeOnce     sync.Once
+	closed        atomic.Bool
 
 	mu          sync.Mutex
 	inboxDepth  int32
@@ -142,13 +154,10 @@ func Start(cfg Config) (*Service, error) {
 }
 
 // StartShared joins a session in symmetric same-session full-duplex mode.
-// When no other Cetas instance currently holds the session lease, it acquires
-// the lease and binds the listener immediately. When another Cetas instance
-// is already in the session, it starts as a full-capability peer client
-// (outbound List/Inspect/Send/Subscribe/Ask/Delegate work immediately) and
-// runs a standby promotion loop that automatically takes over the session
-// lease and listener when the earlier occupant leaves, so the session endpoint
-// is only released after all Cetas instances leave the session.
+// Each occupant binds its own per-occupant endpoint (`<session_id>.p<pid>`)
+// for real-time cross-process turn/transcript event synchronization, while
+// coordinating on the canonical `<session_id>.lock` lease so the session
+// endpoint remains continuously active until all Cetas instances leave.
 func StartShared(cfg Config) (*Service, error) {
 	return startService(cfg, true)
 }
@@ -186,17 +195,21 @@ func startService(cfg Config, shared bool) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{
-		registry:    registry,
-		policy:      cfg.Policy,
-		deliver:     cfg.Deliver,
-		delegate:    cfg.Delegate,
-		acceptDone:  make(chan struct{}),
-		seen:        map[string]time.Time{},
-		senderLog:   map[string][]time.Time{},
-		pending:     map[string]chan Reply{},
-		autoTurnCap: 8,
-		idleWake:    make(chan struct{}),
-		closing:     make(chan struct{}),
+		registry:       registry,
+		policy:         cfg.Policy,
+		deliver:        cfg.Deliver,
+		delegate:       cfg.Delegate,
+		onSessionEvent: cfg.OnSessionEvent,
+		acceptDone:     make(chan struct{}),
+		occAcceptDone:  make(chan struct{}),
+		syncOut:        make(chan []byte, 512),
+		syncDone:       make(chan struct{}),
+		seen:           map[string]time.Time{},
+		senderLog:      map[string][]time.Time{},
+		pending:        map[string]chan Reply{},
+		autoTurnCap:    8,
+		idleWake:       make(chan struct{}),
+		closing:        make(chan struct{}),
 	}
 	s.descriptor = Descriptor{
 		Protocol:       Protocol,
@@ -212,18 +225,27 @@ func startService(cfg Config, shared bool) (*Service, error) {
 		StartedAtMS:    cfg.StartedAt.UnixMilli(),
 		Capabilities:   s.capabilities(cfg),
 	}
+	if shared && s.bindOccupantEndpoint(cfg.SessionID) {
+		go s.occAcceptLoop()
+	} else {
+		close(s.occAcceptDone)
+	}
+	go s.syncLoop()
+
 	lease, err := peertransport.AcquireLease(registry.leasePath(cfg.SessionID))
 	if err != nil {
 		if shared && errors.Is(err, peertransport.ErrLeaseHeld) {
 			go s.standbyLoop(cfg)
 			return s, nil
 		}
+		s.abortStartup()
 		return nil, err
 	}
 	endpoint := registry.endpointPath(cfg.SessionID)
 	listener, err := lease.Listen(endpoint)
 	if err != nil {
 		_ = lease.Close()
+		s.abortStartup()
 		return nil, err
 	}
 	s.lease = lease
@@ -231,10 +253,57 @@ func startService(cfg Config, shared bool) (*Service, error) {
 	if err := s.registry.Publish(s.descriptor); err != nil {
 		listener.Close()
 		_ = lease.Close()
+		s.abortStartup()
 		return nil, err
 	}
 	go s.acceptLoop()
 	return s, nil
+}
+
+func (s *Service) bindOccupantEndpoint(sessionID string) bool {
+	base := fmt.Sprintf("%s.p%d", sessionID, s.descriptor.PID)
+	for slot := 1; slot <= 16; slot++ {
+		occKey := base
+		if slot > 1 {
+			occKey = fmt.Sprintf("%s-%d", base, slot)
+		}
+		if !validRegistrySession(occKey) {
+			return false
+		}
+		occLease, err := peertransport.AcquireLease(s.registry.leasePath(occKey))
+		if err != nil {
+			if errors.Is(err, peertransport.ErrLeaseHeld) {
+				continue
+			}
+			return false
+		}
+		occListener, err := occLease.Listen(s.registry.endpointPath(occKey))
+		if err != nil {
+			_ = occLease.Close()
+			continue
+		}
+		s.occKey = occKey
+		s.occLease = occLease
+		s.occListener = occListener
+		return true
+	}
+	return false
+}
+
+func (s *Service) abortStartup() {
+	s.closed.Store(true)
+	close(s.closing)
+	if s.occListener != nil {
+		_ = s.occListener.Close()
+	}
+	<-s.occAcceptDone
+	<-s.syncDone
+	if s.occLease != nil {
+		_ = s.occLease.Close()
+		_ = os.Remove(s.registry.leasePath(s.occKey))
+		s.occLease = nil
+		s.occListener = nil
+	}
 }
 
 // standbyLoop waits for an earlier occupant of the same session to leave,
@@ -380,6 +449,107 @@ func (s *Service) SetBusy(busy bool) error {
 	return s.registry.Publish(s.descriptor)
 }
 
+// BroadcastSessionEvent queues a real-time session event frame for delivery in
+// FIFO order to all other local Cetas instances currently occupying the same
+// session.
+func (s *Service) BroadcastSessionEvent(eventJSON []byte) {
+	if s == nil || s.closed.Load() || len(eventJSON) == 0 {
+		return
+	}
+	copied := append([]byte(nil), eventJSON...)
+	select {
+	case s.syncOut <- copied:
+	case <-s.closing:
+	default:
+	}
+}
+
+func (s *Service) syncLoop() {
+	defer close(s.syncDone)
+	for {
+		select {
+		case <-s.closing:
+			return
+		case eventJSON := <-s.syncOut:
+			s.deliverSyncEvent(eventJSON)
+		}
+	}
+}
+
+func (s *Service) deliverSyncEvent(eventJSON []byte) {
+	if s.closed.Load() || len(eventJSON) == 0 {
+		return
+	}
+	frame, err := json.Marshal(struct {
+		Type         string          `json:"type"`
+		Protocol     string          `json:"protocol"`
+		SessionID    string          `json:"session_id"`
+		FromPID      int32           `json:"from_pid"`
+		FromOccupant string          `json:"from_occupant,omitempty"`
+		FromSurface  Surface         `json:"from_surface"`
+		Event        json.RawMessage `json:"event"`
+	}{
+		Type:         "peer.sync",
+		Protocol:     Protocol,
+		SessionID:    s.descriptor.SessionID,
+		FromPID:      s.descriptor.PID,
+		FromOccupant: s.occKey,
+		FromSurface:  s.descriptor.Surface,
+		Event:        json.RawMessage(eventJSON),
+	})
+	if err != nil || len(frame) > MaxFrameBytes {
+		return
+	}
+	entries, err := os.ReadDir(s.registry.Dir)
+	if err != nil {
+		return
+	}
+	prefix := s.descriptor.SessionID + ".p"
+	selfLock := s.occKey + ".lock"
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".lock") || name == selfLock {
+			continue
+		}
+		occKey := strings.TrimSuffix(name, ".lock")
+		if !validRegistrySession(occKey) {
+			continue
+		}
+		dialCtx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		conn, err := s.registry.dial(dialCtx, occKey, s.registry.endpointFor(occKey))
+		cancel()
+		if err != nil {
+			continue
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+		_ = peertransport.WriteFrame(conn, frame)
+		_ = conn.Close()
+	}
+}
+
+func (s *Service) decodeSyncFrame(line []byte) ([]byte, bool) {
+	if !bytes.Contains(line, []byte(`"peer.sync"`)) {
+		return nil, false
+	}
+	var env struct {
+		Type         string          `json:"type"`
+		Protocol     string          `json:"protocol"`
+		SessionID    string          `json:"session_id"`
+		FromPID      int32           `json:"from_pid"`
+		FromOccupant string          `json:"from_occupant"`
+		Event        json.RawMessage `json:"event"`
+	}
+	if err := json.Unmarshal(line, &env); err != nil || env.Type != "peer.sync" {
+		return nil, false
+	}
+	sameOccupant := (env.FromOccupant != "" && env.FromOccupant == s.occKey) ||
+		(env.FromOccupant == "" && env.FromPID == s.descriptor.PID)
+	if env.Protocol != Protocol || env.SessionID != s.descriptor.SessionID || sameOccupant || len(env.Event) == 0 {
+		return nil, true
+	}
+	return env.Event, true
+}
+
 // Close stops admission, removes only this session's registry entries when
 // this occupant holds the active lease, and releases the lease.
 func (s *Service) Close() error {
@@ -388,12 +558,18 @@ func (s *Service) Close() error {
 		s.closed.Store(true)
 		s.mu.Lock()
 		listener := s.listener
+		occListener := s.occListener
 		close(s.closing)
 		s.mu.Unlock()
 		if listener != nil {
 			_ = listener.Close()
 		}
+		if occListener != nil {
+			_ = occListener.Close()
+		}
 		<-s.acceptDone
+		<-s.occAcceptDone
+		<-s.syncDone
 		s.mu.Lock()
 		for id, ch := range s.pending {
 			delete(s.pending, id)
@@ -405,7 +581,15 @@ func (s *Service) Close() error {
 		lease := s.lease
 		s.lease = nil
 		s.listener = nil
+		occLease := s.occLease
+		occKey := s.occKey
+		s.occLease = nil
+		s.occListener = nil
 		s.mu.Unlock()
+		if occLease != nil {
+			_ = occLease.Close()
+			_ = os.Remove(s.registry.leasePath(occKey))
+		}
 		if lease != nil {
 			if removeErr := s.registry.Remove(s.descriptor.SessionID); removeErr != nil {
 				err = removeErr
@@ -439,6 +623,23 @@ func (s *Service) acceptLoopBody() {
 	}
 }
 
+func (s *Service) occAcceptLoop() {
+	defer close(s.occAcceptDone)
+	for {
+		s.mu.Lock()
+		listener := s.occListener
+		s.mu.Unlock()
+		if listener == nil {
+			return
+		}
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go s.handleConn(conn)
+	}
+}
+
 // handleConn serves exactly one request frame per authenticated connection.
 // One-shot connections keep correlation simple: a reply can only travel back
 // on the connection the request arrived on.
@@ -448,6 +649,12 @@ func (s *Service) handleConn(conn net.Conn) {
 	reader := bufio.NewReader(conn)
 	line, err := peertransport.ReadFrame(reader)
 	if err != nil {
+		return
+	}
+	if syncEvent, isSync := s.decodeSyncFrame(line); isSync {
+		if len(syncEvent) > 0 && s.onSessionEvent != nil {
+			s.onSessionEvent(syncEvent)
+		}
 		return
 	}
 	msg, err := DecodeMessage(line)

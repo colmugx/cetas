@@ -420,3 +420,18 @@ func TestCredentialsCommandCarriesOptionalBackend(t *testing.T) {
 		t.Fatalf("explicit backend missing from request: %#v", explicit.args)
 	}
 }
+
+func TestRemotePeerTurnRendersUserPromptAndStreamingReply(t *testing.T) {
+	m := newModel()
+	m.session = "s-shared"
+	m.applyEvent(event(`{"type":"turn.accepted","session_id":"s-shared","prompt":"hello from cetas-js","remote":true}`))
+	if !m.running || len(m.transcript) != 1 || !strings.Contains(m.transcript[0], "hello from cetas-js") {
+		t.Fatalf("remote user prompt not rendered: running=%v transcript=%#v", m.running, m.transcript)
+	}
+	m.applyEvent(event(`{"type":"assistant.text_delta","session_id":"s-shared","delta":"replying ","remote":true}`))
+	m.applyEvent(event(`{"type":"assistant.text_delta","session_id":"s-shared","delta":"in full duplex","remote":true}`))
+	m.applyEvent(event(`{"type":"turn.completed","session_id":"s-shared","text":"replying in full duplex","remote":true}`))
+	if m.running || len(m.transcript) != 2 || m.transcript[1] != "replying in full duplex" {
+		t.Fatalf("remote streaming reply did not settle: running=%v transcript=%#v", m.running, m.transcript)
+	}
+}

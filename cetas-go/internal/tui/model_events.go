@@ -363,6 +363,7 @@ func (m *model) applyEvent(e wire.Event) {
 		RequestID     string          `json:"request_id"`
 		Kind          string          `json:"kind"`
 		Prompt        string          `json:"prompt"`
+		Remote        bool            `json:"remote"`
 		Options       []string        `json:"options"`
 		Slot          string          `json:"slot"`
 		Lines         []string        `json:"lines"`
@@ -512,6 +513,9 @@ func (m *model) applyEvent(e wire.Event) {
 			m.protocolNotice("Pi: " + frame.Message)
 		}
 	case "turn.accepted", "turn.started":
+		if frame.Type == "turn.accepted" && frame.Remote && frame.Prompt != "" {
+			m.appendUser(frame.Prompt)
+		}
 		m.welcomeHidden = true
 		m.fragments = nil
 		m.running = true

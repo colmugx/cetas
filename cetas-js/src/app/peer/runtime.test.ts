@@ -517,4 +517,57 @@ describe("M7 JS one-shot idle subscription", () => {
     const outcome = await pending;
     expect(outcome.notice).toBeUndefined();
   });
+
+  test("shared occupants synchronize live turn and transcript events bidirectionally", async () => {
+    const dir = tempDir();
+    const events1: Array<Record<string, unknown>> = [];
+    const events2: Array<Record<string, unknown>> = [];
+    const occ1 = await PeerRuntime.startShared({
+      dir,
+      sessionId: "cetas-shared-sync-0",
+      cwd: "/workspace/cetas-shared-sync-0",
+      model: "claude-opus-4-6",
+      permissionMode: "workspace_write",
+      onSessionEvent: (ev) => events1.push(ev),
+    });
+    started.push(occ1);
+    const occ2 = await PeerRuntime.startShared({
+      dir,
+      sessionId: "cetas-shared-sync-0",
+      cwd: "/workspace/cetas-shared-sync-0",
+      model: "claude-opus-4-6",
+      permissionMode: "workspace_write",
+      onSessionEvent: (ev) => events2.push(ev),
+    });
+    started.push(occ2);
+
+    occ2.broadcastSessionEvent({
+      type: "turn.accepted",
+      session_id: "cetas-shared-sync-0",
+      prompt: "hello from occ2",
+      remote: true,
+    });
+    occ2.broadcastSessionEvent({
+      type: "assistant.text_delta",
+      session_id: "cetas-shared-sync-0",
+      delta: "streamed reply",
+      remote: true,
+    });
+    await waitFor(() => events1.length === 2);
+    expect(events1[0]?.type).toBe("turn.accepted");
+    expect(events1[0]?.prompt).toBe("hello from occ2");
+    expect(events1[1]?.type).toBe("assistant.text_delta");
+    expect(events1[1]?.delta).toBe("streamed reply");
+    expect(events2.length).toBe(0);
+
+    occ1.broadcastSessionEvent({
+      type: "turn.completed",
+      session_id: "cetas-shared-sync-0",
+      text: "done from occ1",
+      remote: true,
+    });
+    await waitFor(() => events2.length === 1);
+    expect(events2[0]?.type).toBe("turn.completed");
+    expect(events2[0]?.text).toBe("done from occ1");
+  });
 });

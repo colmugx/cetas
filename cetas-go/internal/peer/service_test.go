@@ -564,3 +564,59 @@ func TestSameSessionSharedOccupancyAndHandoff(t *testing.T) {
 		t.Fatalf("session survived after all occupants left: %v", err)
 	}
 }
+
+func TestSharedSessionBroadcastSyncsEventsBetweenOccupants(t *testing.T) {
+	dir := filepath.Join(shortDir(t), "p")
+	eventsA := make(chan string, 16)
+	eventsB := make(chan string, 16)
+
+	occupantA, err := StartShared(Config{
+		Dir:            dir,
+		SessionID:      "cetas-sync-0",
+		Surface:        SurfaceGo,
+		Cwd:            "/workspace/shared",
+		Model:          "test/model",
+		PermissionMode: "workspace_write",
+		OnSessionEvent: func(raw []byte) { eventsA <- string(raw) },
+	})
+	if err != nil {
+		t.Fatalf("occupant A StartShared: %v", err)
+	}
+	t.Cleanup(func() { _ = occupantA.Close() })
+
+	occupantB, err := StartShared(Config{
+		Dir:            dir,
+		SessionID:      "cetas-sync-0",
+		Surface:        SurfaceJS,
+		Cwd:            "/workspace/shared",
+		Model:          "test/model",
+		PermissionMode: "workspace_write",
+		OnSessionEvent: func(raw []byte) { eventsB <- string(raw) },
+	})
+	if err != nil {
+		t.Fatalf("occupant B StartShared: %v", err)
+	}
+	t.Cleanup(func() { _ = occupantB.Close() })
+
+	// Occupant B (in standby for the session lease) broadcasts a turn event -> Occupant A receives it.
+	occupantB.BroadcastSessionEvent([]byte(`{"type":"turn.accepted","prompt":"hello from js","remote":true}`))
+	select {
+	case got := <-eventsA:
+		if !strings.Contains(got, `"hello from js"`) {
+			t.Fatalf("occupant A received unexpected event: %s", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("occupant A did not receive event broadcast from occupant B")
+	}
+
+	// Occupant A broadcasts a streaming delta -> Occupant B receives it on its per-occupant listener.
+	occupantA.BroadcastSessionEvent([]byte(`{"type":"assistant.text_delta","delta":"hello from go","remote":true}`))
+	select {
+	case got := <-eventsB:
+		if !strings.Contains(got, `"hello from go"`) {
+			t.Fatalf("occupant B received unexpected event: %s", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("occupant B did not receive event broadcast from occupant A")
+	}
+}

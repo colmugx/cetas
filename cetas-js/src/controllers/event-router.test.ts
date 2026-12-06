@@ -375,3 +375,22 @@ describe("EventRouter — session model restore events", () => {
     );
   });
 });
+
+describe("EventRouter — same-session peer remote turn events", () => {
+  test("renders remote_user_prompt as a UserMessage followed by streamed assistant reply", () => {
+    const { router, rendered } = makeHarness();
+    router.handleEvent(ev({
+      type: "custom",
+      source: "cetas.peer",
+      label: "remote_user_prompt",
+      data: { prompt: "hello from cetas-go" },
+    }));
+    router.handleEvent(ev({ type: "turn_started" }));
+    router.handleEvent(ev({ type: "stream_chunk", kind: "text", raw: "live synced answer" }));
+    router.handleEvent(ev({ type: "turn_completed" }));
+    const output = rendered();
+    expect(output).toContain("hello from cetas-go");
+    expect(output).toContain("live synced answer");
+    expect(output).not.toContain("cetas.peer/remote_user_prompt");
+  });
+});
