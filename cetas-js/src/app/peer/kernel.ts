@@ -94,7 +94,7 @@ interface Binding {
 }
 
 /** `flock(2)` operations; identical numbers on Darwin and Linux. */
-const LOCK_EX = 0x1;
+const LOCK_EX = 0x2;
 const LOCK_NB = 0x4;
 const LOCK_UN = 0x8;
 /** `EWOULDBLOCK` — 35 on Darwin, 11 on Linux (== `EAGAIN`). */
@@ -286,6 +286,31 @@ function bindDarwin(ffi: FFI): Binding {
   };
 }
 
+/**
+ * Prove a Linux claim is exclusive, the way `takeDarwinLease` proves its own:
+ * a second, independent open of the same file must be refused. A `flock` that
+ * was handed the wrong operation (`LOCK_SH` is easy to take for `LOCK_EX`) or
+ * a runtime that dropped the request both return success and leave the lease
+ * non-exclusive, which until now only a second *process* would ever notice.
+ */
+function proveLinuxExclusive(
+  leasePath: string,
+  flags: number,
+  flock: (fd: number, operation: number) => number,
+  errno: () => number,
+): void {
+  const probe = fs.openSync(leasePath, flags, 0o600);
+  try {
+    if (tryLock(flock, errno, probe)) {
+      throw new PeerKernelUnavailableError(
+        "this runtime does not honour flock(LOCK_EX), so no owner lease can be taken",
+      );
+    }
+  } finally {
+    fs.closeSync(probe);
+  }
+}
+
 function bindLinux(ffi: FFI): Binding {
   const symbols = openLibrary<LinuxSymbols>(ffi, ["libc.so.6", "libc.so"], {
     getsockopt: {
@@ -314,6 +339,7 @@ function bindLinux(ffi: FFI): Binding {
         if (!tryLock(symbols.flock, errno, fd)) {
           throw new PeerLeaseHeldError("peer owner lease is already held");
         }
+        proveLinuxExclusive(leasePath, flags, symbols.flock, errno);
       } catch (error) {
         fs.closeSync(fd);
         throw error;
