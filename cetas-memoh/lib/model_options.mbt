@@ -1,15 +1,17 @@
 ///|
 /// ACP model/effort options for one Memoh session.
 ///
-/// These options are authoritative runtime state only. Unlike generic Cetas,
-/// cetas-memoh never persists the selected slot or effort as a future default.
+/// These options are session-scoped runtime state (never mutating global
+/// provider defaults in `providers.json`). Each session's active slot and
+/// effort are recorded in its session JSONL metadata so `session/resume`
+/// restores the session's selection across process restarts.
 
 ///|
 fn memoh_select_option(
   value : String,
   name : String,
 ) -> @acp.SessionConfigSelectOption {
-  { value, name, description: Omitted, meta: Omitted, }
+  { value, name, description: Omitted, meta: Omitted }
 }
 
 ///|
@@ -82,10 +84,7 @@ fn memoh_config_options(
 }
 
 ///|
-/// Apply one Memoh-owned runtime selection.
-///
-/// The selected model/effort is intentionally not persisted. Memoh owns the
-/// session preference and will re-apply it when it creates a fresh runtime.
+/// Apply one session-scoped model/effort selection.
 fn apply_memoh_config_option(
   router : @llm.RouterModelPort,
   bridge : @ext_acp.AcpBridge,
