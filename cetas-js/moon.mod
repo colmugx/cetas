@@ -58,6 +58,7 @@ import {
   "colmugx/posoco-ext-lazytools@0.2.0",
   "colmugx/posoco-ext-zai-coding-plan@0.1.0",
   "posoco/ext-herdr@0.1.0",
+  "colmugx/posoco-ext-rex@0.1.0",
   "colmugx/posoco-ext-magpie@0.1.0",
   "colmugx/posoco-ext-mcp@0.6.1",
   "colmugx/posoco-ext-plan@0.5.1",

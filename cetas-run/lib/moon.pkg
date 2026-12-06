@@ -17,6 +17,7 @@ import {
   "moonbitlang/core/async/os_error",
   "moonbitlang/core/async/stdio",
   "posoco/ext-herdr" @herdr,
+  "colmugx/posoco-ext-rex" @rex,
 }
 
 #cfg(target = "wasm")
