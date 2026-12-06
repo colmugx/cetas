@@ -322,6 +322,7 @@ pub async fn build_cetas_session(
           label~,
           group~,
           initial_slot_id=resolved.0.control.active_selection().model_id,
+          credential_store=Some(platform.credential_store),
         ) {
         exts.push(ext)
       }

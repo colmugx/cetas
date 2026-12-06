@@ -205,6 +205,9 @@ pub async fn open_credential_store_at(
         @credentials.FileProviderCredentialStore(fs, file_dir) :
         &@oauth.ProviderCredentialStore)
     Keychain => {
+      fs.mkdir(state_dir, recursive=true) catch {
+        _ => ()
+      }
       let root = fs.realpath(state_dir) catch {
         _ =>
           raise credential_settings_error(

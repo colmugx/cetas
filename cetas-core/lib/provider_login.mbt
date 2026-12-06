@@ -74,6 +74,7 @@ pub async fn provider_config_source(
   home~ : String,
   provider_id~ : String,
   label~ : String = "cetas-acp",
+  credential_store~ : &@oauth.ProviderCredentialStore? = None,
 ) -> @llm.ProviderConfigSource? raise @posoco.CompositionError {
   if provider_id == "" {
     return None
@@ -94,7 +95,10 @@ pub async fn provider_config_source(
     Some(factory) => factory
     None => return None
   }
-  let store = open_provider_credential_store(fs, home~)
+  let store = match credential_store {
+    Some(store) => store
+    None => open_provider_credential_store(fs, home~)
+  }
   let snapshot = read_credential_snapshot(store, [factory], settings~, label~)
   Some(source_for_factory(factory, snapshot))
 }

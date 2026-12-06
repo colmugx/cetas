@@ -87,7 +87,30 @@ async fn harness_dispatch(
     "commands" => runtime.commands_json()
     "credentials" => {
       let session_id = runtime.active_session_id()
-      runtime.invoke_registered_command(session_id, "credentials", args)
+      let request_id = harness_string(args, "request_id").unwrap_or("")
+      // `/credentials` requests interactive selection and confirmation through
+      // UiPort. Never await it on the sole dispatcher loop, or the `ui_response`
+      // that settles the prompt can never be consumed.
+      runtime.spawn_background(async fn() {
+        let outcome = runtime.invoke_registered_command(
+          session_id, "credentials", args,
+        ) catch {
+          e =>
+            Json::object({
+              "type": Json::string("failure"),
+              "reason": Json::string(e.to_string()),
+            })
+        }
+        runtime.emit_event(session_id, "", "command.completed", extra=[
+          ("command_id", Json::string("credentials")),
+          ("request_id", Json::string(request_id)),
+          ("outcome", outcome),
+        ])
+      })
+      Json::object({
+        "status": Json::string("started"),
+        "request_id": Json::string(request_id),
+      })
     }
     "invoke_command" =>
       match

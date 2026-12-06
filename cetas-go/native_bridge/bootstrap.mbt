@@ -163,8 +163,29 @@ async fn bootstrap_dispatch(
       })
     "providers" => setup.providers_json()
     // Credential storage is a settings choice, not provider state: the
-    // terminal may switch it before any provider is configured.
-    "credentials" => setup.invoke_credentials(args)
+    // terminal may switch it before any provider is configured. Run on the
+    // background group so `ui_response` frames can be dispatched while the
+    // selector/confirmation prompt is open.
+    "credentials" => {
+      let request_id = harness_string(args, "request_id").unwrap_or("")
+      ignore(
+        group.spawn(
+          async fn() {
+            let outcome = setup.invoke_credentials(args)
+            setup.emit_event("command.completed", extra=[
+              ("command_id", Json::string("credentials")),
+              ("request_id", Json::string(request_id)),
+              ("outcome", outcome),
+            ])
+          },
+          allow_failure=true,
+        ),
+      )
+      Json::object({
+        "status": Json::string("started"),
+        "request_id": Json::string(request_id),
+      })
+    }
     "login" =>
       match harness_required(args, "provider") {
         Ok(provider) =>
