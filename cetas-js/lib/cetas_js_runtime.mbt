@@ -466,6 +466,10 @@ pub fn cetas_js_runtime_create_agent(
               Some(reporter) => exts.push(reporter as &@posoco.Extension)
               None => ()
             }
+            match @rex.RexReporter::detect(emit_osc7501=false) {
+              Some(reporter) => exts.push(reporter as &@posoco.Extension)
+              None => ()
+            }
             let base_defs : Array[@posoco.ToolDef] = []
             for ext in exts {
               for provider in ext.manifest().tools {

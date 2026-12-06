@@ -711,6 +711,10 @@ async fn compose_session_agent(
       Some(reporter) => tail_exts.push(reporter as &@posoco.Extension)
       None => ()
     }
+    match @rex.RexReporter::detect(emit_osc7501=false) {
+      Some(reporter) => tail_exts.push(reporter as &@posoco.Extension)
+      None => ()
+    }
   }
   // Native only: the real delegation surface, with child events forwarded to
   // this session's sink. The default console never composes it.
