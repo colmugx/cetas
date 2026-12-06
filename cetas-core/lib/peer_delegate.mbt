@@ -1,5 +1,7 @@
 ///|
-/// Bounded, locally authorized delegation for an inbound `peer_delegate`.
+/// Bounded, locally authorized delegation for an inbound `peer_delegate`, plus
+/// shared peer host tool request/response framing across cetas-console and
+/// cetas-js.
 ///
 /// One read-only child runs through the same composer the `subagent` tool
 /// uses, so the parent's permission posture, workspace anchor, approval
@@ -76,5 +78,52 @@ pub async fn CetasPeerDelegate::run(
         Ok(text)
       }
     None => Err("delegate exceeded its \{limited} ms budget")
+  }
+}
+
+///|
+/// The wire request is `{op, ...arguments}`. `op` is derived from the tool
+/// name, never from model-supplied JSON, so a crafted argument object cannot
+/// turn `peer_list` into a send.
+pub fn peer_request_of(ctx : @posoco.ToolCallContext) -> Json {
+  let name = ctx.name.to_string()
+  let op = if name.has_prefix("peer_") { name[5:].to_owned() } else { name }
+  let fields = match ctx.arguments {
+    Json::Object(entries) => entries.copy()
+    _ => Map::from_array([])
+  }
+  fields["op"] = Json::string(op)
+  Json::object(fields)
+}
+
+///|
+/// Decode a peer host tool outcome JSON object (`{content, is_error, structured}`)
+/// into a `@kernel.ToolOutcome`.
+pub fn parse_peer_host_outcome(
+  outcome : Json,
+  protocol_category~ : String,
+) -> @kernel.ToolOutcome {
+  match outcome {
+    Json::Object(fields) => {
+      let text = match fields.get("content") {
+        Some(Json::String(value)) => value
+        _ => ""
+      }
+      let is_error = fields.get("is_error") is Some(Json::True)
+      let structured = match fields.get("structured") {
+        Some(Json::Null) | None => None
+        Some(value) => Some(value)
+      }
+      if is_error {
+        @kernel.ToolReportedError(content=text, structured~)
+      } else {
+        @kernel.Success(content=text, structured~)
+      }
+    }
+    _ =>
+      @kernel.RuntimeFailure(
+        error_category=protocol_category,
+        message="peer host returned a non-object result",
+      )
   }
 }
