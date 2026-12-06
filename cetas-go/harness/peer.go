@@ -19,14 +19,10 @@ import (
 // EventHub tool bridge and every delivery enters the session through the
 // ordinary `turn_start` command.
 //
-// It is off unless the operator sets CETAS_PEER_ENABLED=1. Web, ACP, Run, and
-// Memoh never construct a Harness, so this wiring cannot reach them.
+// Web, ACP, Run, and Memoh never construct a Harness, so this wiring cannot
+// reach them.
 type peerHost struct {
 	host *Host
-	// enabled is the process opt-in captured once, before the runtime
-	// composes its tool surface. Toggling the environment mid-run must not
-	// publish an endpoint for a host that never composed the peer tools.
-	enabled bool
 
 	mu        sync.Mutex
 	service   *peer.Service
@@ -75,19 +71,15 @@ type delegateOutcome struct {
 func newPeerHost(host *Host) *peerHost {
 	return &peerHost{
 		host:      host,
-		enabled:   peerEnabled(),
 		delegates: map[string]chan delegateOutcome{},
 		injected:  map[string]injectedMail{},
 	}
 }
 
-// enabled is the explicit host opt-in.
-func peerEnabled() bool { return os.Getenv("CETAS_PEER_ENABLED") == "1" }
-
 // handle observes one EventHub frame. It never blocks the pump: tool requests
 // and delegate results are dispatched on their own goroutines.
 func (p *peerHost) handle(kind string, payload []byte) {
-	if p == nil || !p.enabled {
+	if p == nil {
 		return
 	}
 	switch kind {
@@ -162,8 +154,10 @@ func (p *peerHost) handle(kind string, payload []byte) {
 }
 
 // bind starts or rebinds the service to the active session. A session switch
-// closes the previous endpoint and republishes under the new identity; no
-// endpoint is ever shared between two sessions.
+// closes the previous endpoint and republishes under the new identity; if
+// another Cetas instance already occupies `sessionID`, `StartShared` joins the
+// session symmetrically without master/slave distinction and takes over the
+// lease when earlier occupants leave.
 func (p *peerHost) bind(sessionID, cwd, model, permission string) {
 	if sessionID == "" || cwd == "" {
 		return
@@ -213,7 +207,7 @@ func (p *peerHost) bind(sessionID, cwd, model, permission string) {
 	if policy.Delegate {
 		cfg.Delegate = p.delegate
 	}
-	service, err := peer.Start(cfg)
+	service, err := peer.StartShared(cfg)
 	if err != nil {
 		p.host.report(fmt.Errorf("peer endpoint %s: %w", sessionID, err))
 		return

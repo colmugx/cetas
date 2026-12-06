@@ -21,7 +21,6 @@ const PAYLOAD = "peer-hold-host: the tenant_id migration is done";
 
 const cleanup: string[] = [];
 const envBefore = {
-  CETAS_PEER_ENABLED: process.env.CETAS_PEER_ENABLED,
   CETAS_PEER_INBOUND: process.env.CETAS_PEER_INBOUND,
   CETAS_HOME: process.env.CETAS_HOME,
 };
@@ -82,7 +81,6 @@ async function startHost(): Promise<Host> {
       },
     }),
   );
-  process.env.CETAS_PEER_ENABLED = "1";
   process.env.CETAS_PEER_INBOUND = "hold";
   process.env.CETAS_HOME = home;
   const originalFetch = globalThis.fetch;

@@ -494,7 +494,6 @@ func startCrossHostDriver(t *testing.T, bun, driver, root, home, workspace strin
 		"CETAS_HOME="+home,
 		"CETAS_WORKSPACE="+workspace,
 		"CETAS_SESSION_ID="+crossHostJSSession,
-		"CETAS_PEER_ENABLED=1",
 		"CETAS_PEER_DELEGATE=1",
 		"CETAS_PEER_INBOUND=accept",
 		"CETAS_HOST_ACCEPTANCE_TRACE=1",
@@ -647,7 +646,6 @@ func startCrossHostGoHost(t *testing.T, home, workspace string) (*Host, *m7Event
 	t.Helper()
 	t.Chdir(workspace)
 	t.Setenv("CETAS_HOME", home)
-	t.Setenv("CETAS_PEER_ENABLED", "1")
 	t.Setenv("CETAS_PEER_DELEGATE", "1")
 	t.Setenv("CETAS_PEER_INBOUND", "accept")
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)

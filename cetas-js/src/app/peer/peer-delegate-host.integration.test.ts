@@ -21,7 +21,6 @@ const SUMMARY = "delegated summary: one note file, no writes";
 
 const cleanup: string[] = [];
 const envBefore = {
-  CETAS_PEER_ENABLED: process.env.CETAS_PEER_ENABLED,
   CETAS_PEER_DELEGATE: process.env.CETAS_PEER_DELEGATE,
   CETAS_HOME: process.env.CETAS_HOME,
 };
@@ -87,7 +86,6 @@ async function startHost(delegate: boolean): Promise<Host> {
       },
     }),
   );
-  process.env.CETAS_PEER_ENABLED = "1";
   process.env.CETAS_HOME = home;
   if (delegate) process.env.CETAS_PEER_DELEGATE = "1";
   else delete process.env.CETAS_PEER_DELEGATE;

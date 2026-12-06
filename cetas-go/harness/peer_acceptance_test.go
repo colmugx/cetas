@@ -12,7 +12,6 @@ package harness
 // `TestNativeHarnessHost`; no peer, console, or harness component is mocked.
 //
 // Covered:
-//   - opt-in: without CETAS_PEER_ENABLED=1 there are no peer tools and no
 //     `~/.cetas/peers` entry;
 //   - idle delivery wakes one turn, busy delivery queues until the running turn
 //     ends and never interrupts it;
@@ -332,11 +331,6 @@ func startM7Host(t *testing.T, enabled, delegate bool, inbound string) (*Host, *
 		t.Fatal(err)
 	}
 	t.Setenv("CETAS_HOME", home)
-	if enabled {
-		t.Setenv("CETAS_PEER_ENABLED", "1")
-	} else {
-		t.Setenv("CETAS_PEER_ENABLED", "0")
-	}
 	if delegate {
 		t.Setenv("CETAS_PEER_DELEGATE", "1")
 	} else {
@@ -498,7 +492,7 @@ func m7ToolNames(t *testing.T, body string) []string {
 
 // TestM7GoHostAcceptance launches each real-host scenario in its own process.
 func TestM7GoHostAcceptance(t *testing.T) {
-	for _, scenario := range []string{"off", "full", "hold", "inject"} {
+	for _, scenario := range []string{"full", "hold", "inject"} {
 		scenario := scenario
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
@@ -525,8 +519,6 @@ func TestM7HostAcceptanceHelper(t *testing.T) {
 		t.Skip("M7 acceptance helper: launched by TestM7GoHostAcceptance")
 	}
 	switch scenario {
-	case "off":
-		runM7OptOut(t)
 	case "full":
 		runM7Full(t)
 	case "hold":
@@ -535,26 +527,6 @@ func TestM7HostAcceptanceHelper(t *testing.T) {
 		runM7Inject(t)
 	default:
 		t.Fatalf("unknown M7 acceptance scenario %q", scenario)
-	}
-}
-
-func runM7OptOut(t *testing.T) {
-	h, _, _, home, _, ctx := startM7Host(t, false, false, "")
-	catalog, err := h.Request(ctx, "extensions", map[string]any{})
-	if err != nil {
-		t.Fatalf("extensions: %v", err)
-	}
-	for _, tool := range []string{"peer_list", "peer_send", "peer_delegate"} {
-		if strings.Contains(string(catalog), tool) {
-			t.Fatalf("peer tool %s was composed without CETAS_PEER_ENABLED=1: %s", tool, catalog)
-		}
-	}
-	entries, err := os.ReadDir(filepath.Join(home, ".cetas", "peers"))
-	if err == nil && len(entries) != 0 {
-		t.Fatalf("peer registry was populated without opt-in: %v", entries)
-	}
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatalf("peer registry: %v", err)
 	}
 }
 
