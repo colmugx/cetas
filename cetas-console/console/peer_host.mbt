@@ -1,13 +1,20 @@
 ///|
 /// peer_host.mbt — the native terminal's M7 tool surface.
+///
+/// The Go host owns the registry, the authenticated local transport, policy,
+/// and the session scheduler. This extension owns only the model-facing tool
+/// definitions and the correlated request/reply channel to that host, exactly
+/// like the native Pi guest bridge: a foreign executor never owns the Agent,
+/// its permissions, or its journal.
+///
+/// The surface is composed for the native terminal projection (`native_ui=true`).
+/// Web, ACP, Run, and Memoh therefore never see these tools.
 const PEER_HOST_OWNER : String = "cetas_peer_host"
 
 ///|
-fn peer_enabled() -> Bool {
-  @env.get_env_var("CETAS_PEER_ENABLED") is Some("1")
-}
-
-///|
+/// One live request per tool call. The host answers with
+/// `peer_host_result`; a stale or duplicate id can never settle a different
+/// call.
 pub struct PeerHost {
   session_id : String
   hub : EventHub
