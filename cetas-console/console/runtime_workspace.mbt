@@ -302,6 +302,25 @@ async fn ConsoleRuntime::persist_model_selection(
 }
 
 ///|
+///|
+/// Synchronize a session handle's cached model/effort fields from its authoritative
+/// `ModelManagerFace`, persist the selection to `~/.cetas/settings.json`, emit
+/// a snapshot for the target handle, and republish the statusbar segments.
+async fn ConsoleRuntime::sync_handle_model_selection(
+  self : ConsoleRuntime,
+  handle : SessionHandle,
+) -> Unit noraise {
+  handle.model = handle.manager.manager_active_model_id()
+  handle.effort = handle.manager.manager_active_effort().unwrap_or("default")
+  self.persist_model_selection(handle)
+  let workspace = match self.workspaces.get(handle.cwd) {
+    Some(ws) => ws
+    None => self.active()
+  }
+  emit_handle_snapshot(workspace, handle)
+  handle.manager.manager_publish_status(handle.manager_events)
+}
+
 pub async fn ConsoleRuntime::switch_model(
   self : ConsoleRuntime,
   slot_id : String,
@@ -329,14 +348,7 @@ pub async fn ConsoleRuntime::switch_model(
         error => return Err(error.to_string())
       }
   }
-  handle.model = slot_id
-  handle.effort = handle.manager.manager_active_effort().unwrap_or("default")
-  self.persist_model_selection(handle)
-  self.emit_active_snapshot()
-  // The bar renders from its segment registry, and the router's own `model`
-  // op cannot carry the full slot id; re-announce the manager segments so the
-  // status line follows the selection instead of the pre-switch slot.
-  handle.manager.manager_publish_status(handle.manager_events)
+  self.sync_handle_model_selection(handle)
   Ok(())
 }
 
@@ -365,12 +377,7 @@ pub async fn ConsoleRuntime::select_effort(
         error => return Err(error.to_string())
       }
   }
-  handle.effort = effort
-  self.persist_model_selection(handle)
-  self.emit_active_snapshot()
-  // Magpie's own `model` segment carries the effort and only the manager
-  // publishes it; Providers re-registers the unchanged slot/manager pair.
-  handle.manager.manager_publish_status(handle.manager_events)
+  self.sync_handle_model_selection(handle)
   Ok(())
 }
 

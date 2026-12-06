@@ -140,7 +140,7 @@ pub async fn MemohHost::MemohHost(
     refresh_jobs: platform.refresh_jobs,
     catalogs: platform.catalogs,
     model_metadata: @llm.ModelMetadata(
-      store=Some(MemohModelMetadataStore::{ fs, home, }),
+      store=Some(@cetas_core.FileModelMetadataStore(fs, home~)),
       warn=message => memoh_warn(message + "\n"),
     ),
     credential_store: platform.credential_store,

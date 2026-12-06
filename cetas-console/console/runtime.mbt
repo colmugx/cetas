@@ -879,6 +879,20 @@ fn session_handle_retirable(handle : SessionHandle) -> Bool {
 /// retired session stays resumable: its journal is on disk and a later switch
 /// recomposes the handle. The active session and every handle with live work
 /// are always kept.
+///|
+fn ConsoleRuntime::surface_holds_session(
+  self : ConsoleRuntime,
+  cwd : String,
+  session_id : String,
+) -> Bool {
+  for _, binding in self.surfaces {
+    if binding.cwd == cwd && binding.session_id == session_id {
+      return true
+    }
+  }
+  false
+}
+
 async fn ConsoleRuntime::retire_idle_handles(
   self : ConsoleRuntime,
   workspace : WorkspaceRuntime,
@@ -892,7 +906,8 @@ async fn ConsoleRuntime::retire_idle_handles(
       MAX_RETAINED_SESSION_HANDLES {
       break
     }
-    if id == workspace.active_id {
+    if id == workspace.active_id ||
+      self.surface_holds_session(workspace.cwd, id) {
       continue
     }
     if session_handle_retirable(handle) {

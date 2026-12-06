@@ -155,3 +155,50 @@ async test "busy handles and live children survive retirement pressure" {
     permission_fixture_cleanup(home)
   })
 }
+
+///|
+/// A handle that is idle and not the workspace's global `active_id`, but is
+/// still bound to a live surface in `runtime.surfaces`, must never be evicted
+/// by `retire_idle_handles` until that surface leaves or switches away.
+async test "handles attached to a live surface survive retirement pressure" {
+  @async.with_task_group(group => {
+    let cwd = @fs.tmpdir(prefix="cetas-retire-surface-")
+    let (runtime, _frames, home) = permission_mount(
+      @permission.WorkspaceWrite,
+      cwd,
+      group,
+    )
+    let held_id = "cetas-17943000300"
+    match runtime.switch_session(held_id) {
+      Ok(_) => ()
+      Err(reason) => fail("surface fixture switch failed: " + reason)
+    }
+    let viewer = runtime.subscribe_events(fn(_frame) { () })
+    match runtime.attach_surface(viewer, None, Some(held_id)) {
+      Ok(_) => ()
+      Err(reason) => fail("attach surface failed: " + reason)
+    }
+    // Now move the global active session through MAX_RETAINED_SESSION_HANDLES + 2
+    // other sessions while `surface-viewer` remains bound to `held_id`.
+    for index = 0; index < MAX_RETAINED_SESSION_HANDLES + 2; index = index + 1 {
+      let id = "cetas-1794300040" + index.to_string()
+      match runtime.switch_session(id) {
+        Ok(_) => ()
+        Err(reason) => fail("pressure switch failed: " + reason)
+      }
+    }
+    let after = runtime.active()
+    assert_true(after.handles.contains(held_id))
+    // Once the surface detaches, the next retirement pass can reclaim `held_id`.
+    runtime.unsubscribe_events(viewer)
+    let final_id = "cetas-17943000499"
+    match runtime.switch_session(final_id) {
+      Ok(_) => ()
+      Err(reason) => fail("final switch failed: " + reason)
+    }
+    assert_false(runtime.active().handles.contains(held_id))
+    runtime.shutdown_all()
+    permission_fixture_cleanup(cwd)
+    permission_fixture_cleanup(home)
+  })
+}
