@@ -3,117 +3,12 @@
 /// registry. Keep this wire schema aligned with cetas-js command descriptors:
 /// the terminal never invents extension commands or their arguments.
 fn console_command_def_json(def : @posoco.CommandDef) -> Json {
-  let params : Array[Json] = []
-  for param in def.params {
-    let fields : Array[(String, Json)] = [
-      ("name", Json::string(param.name)),
-      ("label", Json::string(param.label)),
-      ("description", Json::string(param.description)),
-      (
-        "ptype",
-        Json::string(
-          match param.ptype {
-            Str => "str"
-            Int => "int"
-            Bool => "bool"
-            Strs => "strs"
-          },
-        ),
-      ),
-      ("required", Json::boolean(param.required)),
-      ("positional", Json::boolean(param.positional)),
-    ]
-    match param.default {
-      Some(value) => fields.push(("default", value))
-      None => ()
-    }
-    match param.choices {
-      Some(choices) => {
-        let items : Array[Json] = []
-        for choice in choices {
-          items.push(Json::string(choice))
-        }
-        fields.push(("choices", Json::array(items)))
-      }
-      None => ()
-    }
-    params.push(Json::object(Map::from_array(fields)))
-  }
-  let aliases : Array[Json] = []
-  for alternate in def.aliases {
-    aliases.push(Json::string(alternate))
-  }
-  let fields : Array[(String, Json)] = [
-    ("id", Json::string(def.id)),
-    ("label", Json::string(def.label)),
-    ("description", Json::string(def.description)),
-    ("category", Json::string(def.category)),
-    (
-      "ctype",
-      Json::string(
-        match def.ctype {
-          Action => "action"
-          Toggle => "toggle"
-          Select => "select"
-          Input => "input"
-          MultiStep => "multi_step"
-        },
-      ),
-    ),
-    ("params", Json::array(params)),
-    ("aliases", Json::array(aliases)),
-    ("visible", Json::boolean(def.visible)),
-  ]
-  match def.shortcut {
-    Some(value) => fields.push(("shortcut", Json::string(value)))
-    None => ()
-  }
-  Json::object(Map::from_array(fields))
+  @cetas_core.command_def_to_json(def)
 }
 
 ///|
 fn console_command_outcome_json(outcome : @posoco.CommandOutcome) -> Json {
-  match outcome {
-    Success(feedback~, structured~, ui_hint~) => {
-      let fields : Array[(String, Json)] = [
-        ("type", Json::string("success")),
-        ("feedback", Json::string(feedback)),
-      ]
-      match structured {
-        Some(value) => fields.push(("structured", value))
-        None => ()
-      }
-      match ui_hint {
-        Some(hint) =>
-          fields.push(
-            (
-              "ui_hint",
-              Json::string(
-                match hint {
-                  RefreshModelList => "refresh_model_list"
-                  RefreshSettings => "refresh_settings"
-                  ClosePanel => "close_panel"
-                  Toast => "toast"
-                  None => "none"
-                },
-              ),
-            ),
-          )
-        None => ()
-      }
-      Json::object(Map::from_array(fields))
-    }
-    Failure(reason~) =>
-      Json::object({
-        "type": Json::string("failure"),
-        "reason": Json::string(reason),
-      })
-    NeedsInput(prompt~) =>
-      Json::object({
-        "type": Json::string("needs_input"),
-        "prompt": Json::string(prompt),
-      })
-  }
+  @cetas_core.command_outcome_to_json(outcome)
 }
 
 ///|
@@ -121,8 +16,23 @@ fn console_command_outcome_json(outcome : @posoco.CommandOutcome) -> Json {
 /// response for a previous session cannot replace the new command palette.
 pub fn ConsoleRuntime::commands_json(self : ConsoleRuntime) -> Json {
   let session_id = self.active_session_id()
+  let handle = self.active().active()
   let defs : Array[Json] = []
-  for port in self.active().active().agent.commands() {
+  if handle.manager is Magpie(_) {
+    defs.push(
+      Json::object({
+        "id": Json::string("model"),
+        "label": Json::string("Model"),
+        "description": Json::string("List or select a Magpie model"),
+        "category": Json::string("model"),
+        "ctype": Json::string("select"),
+        "params": Json::array([]),
+        "aliases": Json::array([]),
+        "visible": Json::boolean(true),
+      }),
+    )
+  }
+  for port in handle.agent.commands() {
     for definition in port.commands() {
       defs.push(console_command_def_json(definition))
     }
@@ -156,10 +66,31 @@ pub async fn ConsoleRuntime::invoke_registered_command(
     Some(outcome) => return console_command_outcome_json(outcome)
     None => ()
   }
-  let ports = self.active().active().agent.commands()
+  let handle = self.active().active()
+  match
+    (handle.manager.manager_intercept_model_command(handle.agent, id, args) catch {
+      error =>
+        Some(@posoco.CommandOutcome::Failure(reason=error.to_string()))
+    }) {
+    Some(outcome) => {
+      if outcome is Success(..) {
+        self.sync_handle_model_selection(handle)
+      }
+      return console_command_outcome_json(outcome)
+    }
+    None => ()
+  }
+  let ports = handle.agent.commands()
   for port in ports {
     if port.commands().iter().any(fn(def) { def.id == id }) {
-      return console_command_outcome_json(port.invoke(id, args))
+      let outcome = port.invoke(id, args) catch {
+        error => @posoco.CommandOutcome::Failure(reason=error.to_string())
+      }
+      if (id == "model" || id == "effort" || id == "decision" || id == "magpie_model") &&
+        outcome is Success(..) {
+        self.sync_handle_model_selection(handle)
+      }
+      return console_command_outcome_json(outcome)
     }
   }
   console_command_outcome_json(

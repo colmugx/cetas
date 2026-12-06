@@ -1,6 +1,6 @@
 ///|
-/// Product-local provider composition. This file deliberately does not import
-/// cetas-core: cetas-memoh owns its provider registry and durable layout.
+/// Product-local provider composition over shared `cetas-core` provider
+/// validation and factory inventory.
 pub(all) struct ProviderIssue {
   provider_id : String
   detail : String
@@ -22,21 +22,7 @@ priv struct MemohRefreshJob {
 
 ///|
 fn valid_provider_id(id : String) -> Bool {
-  if id.is_empty() {
-    return false
-  }
-  for i in 0..<id.length() {
-    let c = id[i]
-    let ok = (c >= 'a' && c <= 'z') ||
-      (c >= 'A' && c <= 'Z') ||
-      (c >= '0' && c <= '9') ||
-      c == '_' ||
-      c == '-'
-    if !ok {
-      return false
-    }
-  }
-  true
+  @cetas_core.valid_provider_id(id)
 }
 
 ///|
@@ -67,25 +53,9 @@ fn memoh_builtin_provider_factories(
 fn provider_factories(
   ctx : @devkit.ExtContext,
   settings : Map[String, Json],
-  builtins : Array[(&@llm.ProviderFactory, &@llm.RefreshableProviderFactory)],
+  _builtins : Array[(&@llm.ProviderFactory, &@llm.RefreshableProviderFactory)],
 ) -> Array[&@llm.ProviderFactory] {
-  let result : Array[&@llm.ProviderFactory] = []
-  let claimed : Map[String, Unit] = Map::from_array([])
-  for pair in builtins {
-    let (factory, _) = pair
-    claimed[factory.provider_id()] = ()
-    result.push(factory)
-  }
-  for provider_id, _ in settings {
-    if !valid_provider_id(provider_id) {
-      continue
-    }
-    if !claimed.contains(provider_id) {
-      let custom = @custom.CustomProvider(provider_id, ctx~)
-      result.push(custom as &@llm.ProviderFactory)
-    }
-  }
-  result
+  @cetas_core.all_provider_factories(ctx, settings)
 }
 
 ///|
