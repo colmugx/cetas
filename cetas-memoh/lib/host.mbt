@@ -1,10 +1,133 @@
 ///|
+/// Per-turn Memoh context hook and dynamic catalog refresh hook.
+///
+/// `@memoh.Memoh`'s own `@posoco.Extension` view installs a no-op `SessionPort`
+/// alongside its `PipelineHook`. `felinics/Memoh`'s ACP host architecture
+/// leaves conversation transcript persistence to the agent's own session store
+/// across turns and across `session/resume`, while supplying only current-turn
+/// runtime metadata in `memoh://context/current-turn`. This wrapper contributes
+/// only the `PipelineHook` so `@fs_session.JsonlSessionStore` acts as the sole
+/// durable `SessionPort`, strips any prior-turn `<memoh-context>` system
+/// message before injecting the current turn's context so multi-turn JSONL
+/// transcripts never accumulate stale host-context snapshots, and refreshes
+/// the live `Memoh_Tools` MCP catalog whenever a catalog-mutating gateway tool
+/// (`mcp_manage` or `app_manage`) completes.
+priv struct MemohTurnContextHook {
+  memoh : @memoh.Memoh
+  mcp_bridge : @mcp.MCPToolBridge?
+}
+
+///|
+fn is_memoh_context_message(message : @posoco.Message) -> Bool {
+  match message {
+    @posoco.Message::SystemMessage(content~) => {
+      for part in content {
+        if part is @posoco.Content::Text(text) &&
+          (
+            text.has_prefix("## Memoh host context\n") ||
+            text.contains("<memoh-context ")
+          ) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+fn is_memoh_catalog_mutation_tool(name : String) -> Bool {
+  name == "Memoh_Tools__mcp_manage" ||
+  name == "Memoh_Tools__app_manage" ||
+  name.has_suffix("__mcp_manage") ||
+  name.has_suffix("__app_manage")
+}
+
+///|
+impl @posoco.PipelineHook for MemohTurnContextHook with fn before_model(
+  self : MemohTurnContextHook,
+  messages : Array[@posoco.Message],
+) -> Array[@posoco.Message] {
+  let mut has_prior_context = false
+  for msg in messages {
+    if is_memoh_context_message(msg) {
+      has_prior_context = true
+      break
+    }
+  }
+  let cleaned = if has_prior_context {
+    messages.filter(msg => !is_memoh_context_message(msg))
+  } else {
+    messages
+  }
+  @posoco.PipelineHook::before_model(self.memoh, cleaned)
+}
+
+///|
+impl @posoco.PipelineHook for MemohTurnContextHook with fn on_post_event(
+  self : MemohTurnContextHook,
+  _scope : @posoco.InvocationScope,
+  stage : @posoco.HookStage,
+) -> Unit {
+  match stage {
+    @posoco.HookStage::ToolCompleted(call~, outcome~) =>
+      match outcome {
+        @posoco.ToolOutcome::Success(..)
+        | @posoco.ToolOutcome::SuccessWithAttachments(..) =>
+          if is_memoh_catalog_mutation_tool(call.name.to_string()) {
+            match self.mcp_bridge {
+              Some(bridge) => ignore(bridge.refresh_tools())
+              None => ()
+            }
+          }
+        _ => ()
+      }
+    _ => ()
+  }
+}
+
+///|
+impl @posoco.PipelineHook for MemohTurnContextHook with fn on_turn_end(
+  self : MemohTurnContextHook,
+) -> Unit {
+  self.memoh.clear_turn_context()
+}
+
+///|
+extend MemohTurnContextHook with @posoco.PipelineHook::{
+  before_model,
+  before_tool,
+  on_post_event,
+  on_turn_begin,
+  on_turn_end,
+}
+
+///|
+impl @posoco.Extension for MemohTurnContextHook with fn manifest(
+  self : MemohTurnContextHook,
+) -> @posoco.ExtensionManifest {
+  @posoco.extension_manifest(
+    id="posoco_ext_memoh",
+    hooks=[self as &@posoco.PipelineHook],
+  )
+}
+
+///|
+extend MemohTurnContextHook with @posoco.Extension::{
+  manifest,
+  extension_id,
+  on_register,
+  on_shutdown,
+}
+
+///|
 /// One live Memoh ACP session. Every session owns a Router, Memoh adapter,
-/// ACP projection bridge and MCP connection; no durable conversation state is
-/// stored here.
+/// durable JSONL session store, ACP projection bridge and MCP connection.
 priv struct MemohSession {
   bridge : @ext_acp.AcpBridge
   memoh : @memoh.Memoh
+  store : @fs_session.JsonlSessionStore
   router : @llm.RouterModelPort
   agent : @posoco.Agent
   mut context : @acp.AgentContext?
@@ -19,7 +142,7 @@ priv struct SessionIdState {
 }
 
 ///|
-let session_id_state : SessionIdState = { last_ms: 0L, seq: 0, }
+let session_id_state : SessionIdState = { last_ms: 0L, seq: 0 }
 
 ///|
 /// Every id this runtime mints carries this prefix, and `session/resume`
@@ -76,18 +199,77 @@ fn router_context_window(router : @llm.RouterModelPort) -> Int32? {
 }
 
 ///|
+/// Normalize the Memoh Tool Gateway declaration to the 2025-11-25 Streamable
+/// HTTP handshake (`initialize` -> `tools/list` -> `tools/call`) served by
+/// `felinics/Memoh`'s Go MCP SDK (`NewStreamableHTTPHandler`), avoiding an
+/// unnecessary `server/discover` HTTP 400 fallback round-trip on connect.
+fn memoh_gateway_mcp_config(
+  mcp_servers : @acp.ProtocolNullable[Array[@acp.McpServer]],
+) -> @mcp.MCPServerConfig raise @memoh.MemohError {
+  let gateway = @memoh.memoh_tools_mcp_config(mcp_servers)
+  { ..gateway, era: @client.ProtocolEra::Legacy }
+}
+
+///|
+async fn restore_memoh_session_selection(
+  store : @fs_session.JsonlSessionStore,
+  router : @llm.RouterModelPort,
+  bridge : @ext_acp.AcpBridge,
+  session_id : String,
+) -> Unit noraise {
+  let saved = @posoco.SessionPort::load(store, session_id) catch { _ => return }
+  let owner = (router as &@modelmgmt.ModelManagerControl).manager_id()
+  let restored : (String, String?)? = match
+    @fs_session.session_selection_v2_for_owner(saved.metadata, owner) {
+    Some(selection) => Some((selection.model_id, selection.effort))
+    None => @fs_session.model_selection_from_metadata(saved.metadata)
+  }
+  match restored {
+    Some((slot_id, effort)) =>
+      if router.list_slot_ids().contains(slot_id) {
+        router.switch_slot(slot_id) catch {
+          _ => return
+        }
+        match effort {
+          Some(value) =>
+            router.select_effort(slot_id, value) catch {
+              _ => ()
+            }
+          None => ()
+        }
+        bridge.set_context_window(router_context_window(router))
+      }
+    None => ()
+  }
+}
+
+///|
+async fn persist_memoh_session_selection(
+  store : @fs_session.JsonlSessionStore,
+  session_id : String,
+) -> Unit noraise {
+  let existing = @posoco.SessionPort::load(store, session_id) catch {
+    _ => return
+  }
+  @posoco.SessionPort::save(store, session_id, existing) catch {
+    _ => ()
+  }
+}
+
+///|
 /// `tools_note` is empty for a fully equipped session. When Memoh Tools are
 /// unavailable it carries the honest degradation: the conversation still
 /// works, but no platform action may be claimed.
 fn memoh_system_prompt(tools_note : String) -> String {
   let base = "You are Cetas running as a first-class Memoh agent runtime. " +
-    "Memoh is the authority for conversation continuity, workspace/platform " +
-    "operations, memory, and host authorization. Current-turn Memoh context " +
-    "is supplied separately from the user's message. Use Memoh Tools for " +
-    "platform and workspace actions; do not invent a parallel host state. " +
-    "For Cetas identity, usage, or configuration questions, activate the " +
-    "matching built-in manual first: cetas-about, cetas-usage, or " +
-    "cetas-memoh-config."
+    "Memoh is the authority for workspace/platform operations, memory, and " +
+    "host authorization, while Cetas-Memoh persists each session's transcript " +
+    "locally so multi-turn history and session/resume remain continuous. " +
+    "Current-turn Memoh context is supplied separately from the user's message. " +
+    "Use Memoh Tools for platform and workspace actions; do not invent a " +
+    "parallel host state. For Cetas identity, usage, or configuration " +
+    "questions, activate the matching built-in manual first: cetas-about, " +
+    "cetas-usage, or cetas-memoh-config."
   if tools_note.is_empty() {
     base
   } else {
@@ -243,7 +425,7 @@ async fn MemohHost::build_session(
   // delete the session: keep the conversation, tell the model the truth, and
   // fail only on a declaration we cannot honour.
   let gateway_result : Result[@mcp.MCPServerConfig, @memoh.MemohError] = Ok(
-    @memoh.memoh_tools_mcp_config(mcp_servers),
+    memoh_gateway_mcp_config(mcp_servers),
   ) catch {
     error => Err(error)
   }
@@ -306,11 +488,17 @@ async fn MemohHost::build_session(
     }
   }
   let memoh = @memoh.Memoh()
+  let memoh_hook = MemohTurnContextHook::{ memoh, mcp_bridge: mcp_tools }
+  let store = @fs_session.JsonlSessionStore(
+    sessions_path(self.home),
+    selection_control=Some(router as &@modelmgmt.ModelManagerControl),
+  )
   let bridge = @ext_acp.AcpBridge(context_window=router_context_window(router))
   let ask = @askquestion.AskQuestionTools()
   let exts : Array[&@posoco.Extension] = [
     router as &@posoco.Extension,
-    memoh as &@posoco.Extension,
+    store as &@posoco.Extension,
+    memoh_hook as &@posoco.Extension,
     bridge as &@posoco.Extension,
     skills_ext as &@posoco.Extension,
     ask as &@posoco.Extension,
@@ -342,7 +530,21 @@ async fn MemohHost::build_session(
     temperature=Some(0.0),
     system_prompt=Some(memoh_system_prompt(tools_note)),
   )
-  let agent = @posoco.Agent(exts~, config~, events=@posoco.EventSystem()) catch {
+  let base_runtime = @runtime.PortRuntime(model=router as &@posoco.ModelPort)
+  let runtime : &@runtime.Runtime = match mcp_tools {
+    Some(mcp_bridge) =>
+      @mcp.McpRuntime(
+        bridge=mcp_bridge,
+        fallback=base_runtime as &@runtime.Runtime,
+      ) as &@runtime.Runtime
+    None => base_runtime as &@runtime.Runtime
+  }
+  let agent = @posoco.Agent::with_runtime(
+    runtime,
+    exts~,
+    config~,
+    events=@posoco.EventSystem(),
+  ) catch {
     error => {
       match mcp_tools {
         Some(value) => close_failed_mcp_bridge(value)
@@ -354,6 +556,7 @@ async fn MemohHost::build_session(
   Ok({
     bridge,
     memoh,
+    store,
     router,
     agent,
     context: None,
@@ -442,12 +645,11 @@ async fn discard_session(session : MemohSession) -> Unit noraise {
 ///
 /// Memoh replaces the ACP process whenever the launch configuration changes,
 /// the runtime is idle-reaped, the container restarts, or the server restarts,
-/// and then asks the agent to continue its own session. This runtime keeps no
-/// transcript (Memoh injects the conversation per turn), so a resume replays
-/// nothing: it rebuilds the same live objects under the stored id and returns
-/// the same options `session/new` would. That is the honest meaning of
-/// "the agent's own session" here — the process changed, the conversation did
-/// not.
+/// and then asks the agent to continue its own session (`acp_native_session`).
+/// `JsonlSessionStore` under `<home>/sessions` holds the conversation
+/// transcript and session-scoped model/effort metadata, so resuming a session
+/// rebuilds the live objects under the stored id, restores its saved model and
+/// effort selection, and continues the persisted transcript on the next prompt.
 ///
 /// `cwd` is deliberately ignored: every file and command in this composition
 /// runs through Memoh Tools, so the working directory belongs to the host.
@@ -468,7 +670,9 @@ pub async fn MemohHost::handle_resume_session(
       raise @acp.HandlerError::InvalidParams(message="cetas-memoh: " + reason)
   }
   // Resume is idempotent: a session already live in this process keeps its
-  // objects, so its router keeps the model/effort it had switched to.
+  // objects, so its router keeps the model/effort it had switched to. When
+  // reattaching in a fresh process, restore any model/effort saved in its
+  // JSONL session metadata.
   let session = match self.sessions.get(params.session_id) {
     Some(live) => live
     None => {
@@ -479,6 +683,12 @@ pub async fn MemohHost::handle_resume_session(
             message="cetas-memoh: " + message,
           )
       }
+      restore_memoh_session_selection(
+        built.store,
+        built.router,
+        built.bridge,
+        params.session_id,
+      )
       match self.sessions.get(params.session_id) {
         Some(live) => {
           discard_session(built)
@@ -589,11 +799,11 @@ pub async fn MemohHost::handle_prompt(
     let stop_reason = session.bridge.stop_reason()
     settled.val = Some(
       match (stop_reason, failure) {
-        (@acp.StopReason::Cancelled, _) => Ok({ stop_reason, meta: Omitted, })
-        (_, None) => Ok({ stop_reason, meta: Omitted, })
+        (@acp.StopReason::Cancelled, _) => Ok({ stop_reason, meta: Omitted })
+        (_, None) => Ok({ stop_reason, meta: Omitted })
         (_, Some(error)) =>
           if prompt_failure_is_cancelled(error) {
-            Ok({ stop_reason: @acp.StopReason::Cancelled, meta: Omitted, })
+            Ok({ stop_reason: @acp.StopReason::Cancelled, meta: Omitted })
           } else {
             let detail = prompt_failure_detail(error)
             memoh_warn(
@@ -652,6 +862,7 @@ pub async fn MemohHost::handle_set_config_option(
       params.value,
     ) {
     Ok(config_options) => {
+      persist_memoh_session_selection(session.store, params.session_id)
       context.session_update({
         session_id: params.session_id,
         update: @acp.SessionUpdate::ConfigOptionUpdate({
@@ -667,7 +878,7 @@ pub async fn MemohHost::handle_set_config_option(
             ")\n",
           )
       }
-      { config_options, meta: Omitted, }
+      { config_options, meta: Omitted }
     }
     Err(message) =>
       raise @acp.HandlerError::Application(message="cetas-memoh: " + message)
@@ -733,7 +944,7 @@ pub async fn MemohHost::handle_close(
     Some(session) => self.retire(params.session_id, session)
     None => ()
   }
-  { meta: Omitted, }
+  { meta: Omitted }
 }
 
 ///|
