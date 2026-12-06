@@ -2,12 +2,13 @@ import { type Component } from "@earendil-works/pi-tui";
 import type { BridgeMessage, CetasEvent } from "../events.ts";
 import type { SubagentActivityStore } from "./subagent-activity.ts";
 import {
+  AssistantMessage,
   errorNotice,
   systemNotice,
   ToolRow,
+  UserMessage,
 } from "../transcript/components.ts";
 import { ThinkingComponent } from "../transcript/thinking.ts";
-import { AssistantMessage } from "../transcript/components.ts";
 import { StreamingUIController, type StreamingComponentFactory } from "./streaming-ui.ts";
 import {
   ToolStreamingController,
@@ -85,6 +86,7 @@ export class EventRouter {
         this.beginTurn();
         break;
       case "turn_completed":
+      case "turn_cancelled":
         this.endTurn();
         break;
       case "turn_failed":
@@ -140,7 +142,19 @@ export class EventRouter {
       case "model_invoked":
         break;
       case "custom": {
-        if (ev.source === "cetas-js.bridge" && ev.label === "model_metadata_warning") {
+        if (ev.source === "cetas.peer" && ev.label === "remote_user_prompt") {
+          const data = ev.data;
+          const prompt =
+            data !== null &&
+            typeof data === "object" &&
+            "prompt" in data &&
+            typeof data.prompt === "string"
+              ? data.prompt
+              : "";
+          if (prompt.length > 0) {
+            this.cb.addTranscriptChild(new UserMessage(prompt));
+          }
+        } else if (ev.source === "cetas-js.bridge" && ev.label === "model_metadata_warning") {
           const data = ev.data;
           const message = data !== null && typeof data === "object" &&
             "message" in data && typeof data.message === "string"

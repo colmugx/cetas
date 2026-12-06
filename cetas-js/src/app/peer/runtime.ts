@@ -163,6 +163,8 @@ export interface PeerRuntimeOptions {
   deliver?: (message: PeerMessage, envelope: string) => boolean;
   /** Run one locally authorized delegated task and return its summary. */
   delegate?: (message: PeerMessage, budget: DelegateBudget) => Promise<string>;
+  /** Deliver a live turn/transcript event broadcast by a co-occupant of the same session. */
+  onSessionEvent?: (event: Record<string, unknown>) => void;
 }
 
 const IS_WINDOWS = process.platform === "win32";
@@ -276,8 +278,13 @@ export class PeerRuntime {
   private readonly frameTimeoutMs: number;
   private readonly deliverFn?: PeerRuntimeOptions["deliver"];
   private readonly delegateFn?: PeerRuntimeOptions["delegate"];
+  private readonly onSessionEventFn?: PeerRuntimeOptions["onSessionEvent"];
   private server?: Server;
   private leaseFd?: number;
+  private occServer?: Server;
+  private occLeaseFd?: number;
+  private occKey?: string;
+  private syncQueue: Promise<void> = Promise.resolve();
   private standbyTimer?: ReturnType<typeof setInterval>;
   private closed = false;
   private inboxDepth = 0;
@@ -298,6 +305,7 @@ export class PeerRuntime {
     this.frameTimeoutMs = opts.frameTimeoutMs ?? DEFAULT_FRAME_TIMEOUT_MS;
     this.deliverFn = opts.deliver;
     this.delegateFn = opts.delegate;
+    this.onSessionEventFn = opts.onSessionEvent;
   }
 
   static async start(opts: PeerRuntimeOptions): Promise<PeerRuntime> {
@@ -334,6 +342,9 @@ export class PeerRuntime {
       started_at_ms: opts.startedAtMs ?? Date.now(),
       capabilities: capabilitiesFor(opts),
     });
+    if (shared) {
+      await runtime.bindOccupantListener();
+    }
     let leaseFd: number | undefined;
     try {
       leaseFd = acquireKernelLease(leasePath);
@@ -401,8 +412,143 @@ export class PeerRuntime {
    * file stays too: it carries no state, and a live owner's kernel lock must
    * not be unlinked out from under it.
    */
+  private async bindOccupantListener(): Promise<void> {
+    const baseKey = `${this.descriptor.session_id}.p${process.pid}`;
+    let occKey = baseKey;
+    let leaseFd: number | undefined;
+    for (let slot = 1; slot <= 16; slot++) {
+      const candidate = slot === 1 ? baseKey : `${baseKey}-${slot}`;
+      const occEndpoint = endpointFor(this.dir, candidate);
+      const occLeasePath = path.join(this.dir, `${candidate}.lock`);
+      try {
+        const fd = acquireKernelLease(occLeasePath);
+        if (await probeEndpoint(occEndpoint)) {
+          releaseKernelLease(fd);
+          continue;
+        }
+        leaseFd = fd;
+        occKey = candidate;
+        break;
+      } catch {
+        continue;
+      }
+    }
+    if (leaseFd === undefined) return;
+    const endpoint = transportPath(endpointFor(this.dir, occKey));
+    if (!IS_WINDOWS) {
+      try {
+        if (fs.lstatSync(endpoint).isSocket()) fs.unlinkSync(endpoint);
+      } catch {
+        // No stale socket.
+      }
+    }
+    const server = createServer((socket) => void this.handle(socket));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(endpoint, () => {
+          server.removeListener("error", reject);
+          resolve();
+        });
+      });
+      if (!IS_WINDOWS) fs.chmodSync(endpoint, 0o600);
+    } catch {
+      server.close();
+      releaseKernelLease(leaseFd);
+      return;
+    }
+    this.occServer = server;
+    this.occLeaseFd = leaseFd;
+    this.occKey = occKey;
+  }
+
+  private async closeOccupantListener(): Promise<void> {
+    const occServer = this.occServer;
+    this.occServer = undefined;
+    await new Promise<void>((resolve) => {
+      if (!occServer) return resolve();
+      occServer.close(() => resolve());
+    });
+    const occKey = this.occKey;
+    this.occKey = undefined;
+    if (this.occLeaseFd !== undefined) {
+      if (occKey) {
+        try {
+          const full = path.join(this.dir, `${occKey}.sock`);
+          const info = fs.lstatSync(full);
+          if (!info.isSymbolicLink() && ownedByCurrentUser(info)) fs.unlinkSync(full);
+        } catch {
+          // Already gone.
+        }
+      }
+      releaseKernelLease(this.occLeaseFd);
+      this.occLeaseFd = undefined;
+      if (occKey) {
+        try {
+          fs.unlinkSync(path.join(this.dir, `${occKey}.lock`));
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+  }
+
+  /**
+   * Broadcast one live turn/transcript event to all other Cetas processes
+   * currently occupying the same session. Delivery is serialized in FIFO order
+   * so streaming text/reasoning deltas never reorder across co-occupants.
+   */
+  broadcastSessionEvent(event: Record<string, unknown>): void {
+    if (this.closed) return;
+    const frame = JSON.stringify({
+      type: "peer.sync",
+      protocol: PEER_PROTOCOL,
+      session_id: this.descriptor.session_id,
+      from_pid: process.pid,
+      from_occupant: this.occKey ?? "",
+      from_surface: this.descriptor.surface,
+      event,
+    });
+    this.syncQueue = this.syncQueue
+      .then(() => this.deliverSyncFrame(frame))
+      .catch(() => undefined);
+  }
+
+  private async deliverSyncFrame(frame: string): Promise<void> {
+    if (this.closed) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(this.dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const prefix = `${this.descriptor.session_id}.p`;
+    const selfLock = this.occKey ? `${this.occKey}.lock` : "";
+    for (const entry of entries) {
+      const name = entry.name;
+      if (!name.startsWith(prefix) || !name.endsWith(".lock")) continue;
+      if (name === selfLock) continue;
+      const occKey = name.slice(0, -".lock".length);
+      const endpoint = endpointFor(this.dir, occKey);
+      try {
+        const socket = await connectEndpoint(endpoint, 400);
+        await new Promise<void>((resolve) => {
+          socket.write(`${frame}\n`, () => {
+            socket.end(() => {
+              socket.destroy();
+              resolve();
+            });
+          });
+        });
+      } catch {
+        // Stale or unreachable occupant socket.
+      }
+    }
+  }
+
   private async abandon(): Promise<void> {
     this.closed = true;
+    await this.closeOccupantListener();
     const server = this.server;
     this.server = undefined;
     await new Promise<void>((resolve) => {
@@ -638,6 +784,7 @@ export class PeerRuntime {
         text: "the target session closed", hop_count: 1,
       });
     }
+    await this.closeOccupantListener();
     await new Promise<void>((resolve) => {
       if (!this.server) return resolve();
       this.server.close(() => resolve());
@@ -753,9 +900,29 @@ export class PeerRuntime {
       return;
     }
     const reader = lineReader(socket, this.frameTimeoutMs);
+    let rawLine: string;
+    try {
+      rawLine = await reader.next();
+    } catch (error) {
+      socket.write(ackLine("unknown", "refused", String(error).slice(0, 64)));
+      socket.destroy();
+      return;
+    }
+    const syncEvent = this.decodeSyncFrame(rawLine);
+    if (syncEvent !== undefined) {
+      if (syncEvent !== null) {
+        try {
+          this.onSessionEventFn?.(syncEvent);
+        } catch {
+          // Observer callback failures must not break the peer listener.
+        }
+      }
+      socket.destroy();
+      return;
+    }
     let message: PeerMessage;
     try {
-      message = decodeMessage(await reader.next());
+      message = decodeMessage(rawLine);
     } catch (error) {
       socket.write(ackLine("unknown", "refused", String(error).slice(0, 64)));
       socket.destroy();
@@ -814,6 +981,38 @@ export class PeerRuntime {
    * read bound applies), but a subscription states its own and that bound — not
    * the idle-connection timer — governs the notice connection.
    */
+  private decodeSyncFrame(rawLine: string): Record<string, unknown> | null | undefined {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawLine);
+    } catch {
+      return undefined;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const frame = parsed as Record<string, unknown>;
+    if (frame.type !== "peer.sync") return undefined;
+    if (frame.protocol !== PEER_PROTOCOL) return null;
+    if (frame.session_id !== this.descriptor.session_id) return null;
+    if (
+      typeof frame.from_occupant === "string" &&
+      frame.from_occupant.length > 0 &&
+      this.occKey !== undefined &&
+      frame.from_occupant === this.occKey
+    ) {
+      return null;
+    }
+    if (
+      (!frame.from_occupant || frame.from_occupant === "") &&
+      this.occKey === undefined &&
+      frame.from_pid === process.pid
+    ) {
+      return null;
+    }
+    const event = frame.event;
+    if (typeof event !== "object" || event === null || Array.isArray(event)) return null;
+    return event as Record<string, unknown>;
+  }
+
   private requestDeadlineMs(message: PeerMessage): number {
     if (message.kind === "send") {
       if (message.notify_when_idle === true && message.timeout_ms !== undefined) {
