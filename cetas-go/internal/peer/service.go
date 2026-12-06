@@ -138,6 +138,22 @@ type Service struct {
 // Start acquires the lease, binds the endpoint, publishes the descriptor, and
 // serves accepted connections. A second live owner gets ErrLeaseHeld.
 func Start(cfg Config) (*Service, error) {
+	return startService(cfg, false)
+}
+
+// StartShared joins a session in symmetric same-session full-duplex mode.
+// When no other Cetas instance currently holds the session lease, it acquires
+// the lease and binds the listener immediately. When another Cetas instance
+// is already in the session, it starts as a full-capability peer client
+// (outbound List/Inspect/Send/Subscribe/Ask/Delegate work immediately) and
+// runs a standby promotion loop that automatically takes over the session
+// lease and listener when the earlier occupant leaves, so the session endpoint
+// is only released after all Cetas instances leave the session.
+func StartShared(cfg Config) (*Service, error) {
+	return startService(cfg, true)
+}
+
+func startService(cfg Config, shared bool) (*Service, error) {
 	if !validRegistrySession(cfg.SessionID) {
 		return nil, fmt.Errorf("%w: session_id", ErrInvalidField)
 	}
@@ -169,20 +185,8 @@ func Start(cfg Config) (*Service, error) {
 	if err := registry.Ensure(); err != nil {
 		return nil, err
 	}
-	lease, err := peertransport.AcquireLease(registry.leasePath(cfg.SessionID))
-	if err != nil {
-		return nil, err
-	}
-	endpoint := registry.endpointPath(cfg.SessionID)
-	listener, err := lease.Listen(endpoint)
-	if err != nil {
-		_ = lease.Close()
-		return nil, err
-	}
 	s := &Service{
 		registry:    registry,
-		lease:       lease,
-		listener:    listener,
 		policy:      cfg.Policy,
 		deliver:     cfg.Deliver,
 		delegate:    cfg.Delegate,
@@ -208,6 +212,22 @@ func Start(cfg Config) (*Service, error) {
 		StartedAtMS:    cfg.StartedAt.UnixMilli(),
 		Capabilities:   s.capabilities(cfg),
 	}
+	lease, err := peertransport.AcquireLease(registry.leasePath(cfg.SessionID))
+	if err != nil {
+		if shared && errors.Is(err, peertransport.ErrLeaseHeld) {
+			go s.standbyLoop(cfg)
+			return s, nil
+		}
+		return nil, err
+	}
+	endpoint := registry.endpointPath(cfg.SessionID)
+	listener, err := lease.Listen(endpoint)
+	if err != nil {
+		_ = lease.Close()
+		return nil, err
+	}
+	s.lease = lease
+	s.listener = listener
 	if err := s.registry.Publish(s.descriptor); err != nil {
 		listener.Close()
 		_ = lease.Close()
@@ -215,6 +235,66 @@ func Start(cfg Config) (*Service, error) {
 	}
 	go s.acceptLoop()
 	return s, nil
+}
+
+// standbyLoop waits for an earlier occupant of the same session to leave,
+// then promotes this instance to hold the session lease and listener so the
+// session stays continuously live until all occupants leave.
+func (s *Service) standbyLoop(cfg Config) {
+	defer close(s.acceptDone)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.closing:
+			return
+		case <-ticker.C:
+			if s.tryPromote(cfg) {
+				s.acceptLoopBody()
+				return
+			}
+		}
+	}
+}
+
+func (s *Service) tryPromote(cfg Config) bool {
+	if s.closed.Load() {
+		return false
+	}
+	lease, err := peertransport.AcquireLease(s.registry.leasePath(cfg.SessionID))
+	if err != nil {
+		return false
+	}
+	endpoint := s.registry.endpointPath(cfg.SessionID)
+	listener, err := lease.Listen(endpoint)
+	if err != nil {
+		_ = lease.Close()
+		return false
+	}
+	s.mu.Lock()
+	if s.closed.Load() {
+		s.mu.Unlock()
+		_ = listener.Close()
+		_ = lease.Close()
+		return false
+	}
+	s.lease = lease
+	s.listener = listener
+	s.descriptor.PID = int32(os.Getpid())
+	s.descriptor.Surface = cfg.Surface
+	s.descriptor.Busy = s.busy
+	desc := s.descriptor
+	s.mu.Unlock()
+	if err := s.registry.Publish(desc); err != nil {
+		s.mu.Lock()
+		s.lease = nil
+		s.listener = nil
+		s.mu.Unlock()
+		_ = listener.Close()
+		_ = lease.Close()
+		return false
+	}
+	return true
 }
 
 func (s *Service) capabilities(cfg Config) []Capability {
@@ -294,16 +374,25 @@ func (s *Service) SetBusy(busy bool) error {
 	// a transition to idle can actually resolve a notice.
 	close(s.idleWake)
 	s.idleWake = make(chan struct{})
+	if s.lease == nil {
+		return nil
+	}
 	return s.registry.Publish(s.descriptor)
 }
 
-// Close stops admission, removes only this session's registry entries, and
-// releases the lease.
+// Close stops admission, removes only this session's registry entries when
+// this occupant holds the active lease, and releases the lease.
 func (s *Service) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
 		s.closed.Store(true)
-		s.listener.Close()
+		s.mu.Lock()
+		listener := s.listener
+		close(s.closing)
+		s.mu.Unlock()
+		if listener != nil {
+			_ = listener.Close()
+		}
 		<-s.acceptDone
 		s.mu.Lock()
 		for id, ch := range s.pending {
@@ -313,15 +402,17 @@ func (s *Service) Close() error {
 		// Parked mail dies with the endpoint: it belongs to this session's
 		// identity, and a switched or closed session must not inherit it.
 		s.held = nil
-		// Waiting subscriptions end here too, instead of holding a connection
-		// until their own deadline against an endpoint that is gone.
-		close(s.closing)
+		lease := s.lease
+		s.lease = nil
+		s.listener = nil
 		s.mu.Unlock()
-		if removeErr := s.registry.Remove(s.descriptor.SessionID); removeErr != nil {
-			err = removeErr
-		}
-		if leaseErr := s.lease.Close(); leaseErr != nil && err == nil {
-			err = leaseErr
+		if lease != nil {
+			if removeErr := s.registry.Remove(s.descriptor.SessionID); removeErr != nil {
+				err = removeErr
+			}
+			if leaseErr := lease.Close(); leaseErr != nil && err == nil {
+				err = leaseErr
+			}
 		}
 	})
 	return err
@@ -329,8 +420,18 @@ func (s *Service) Close() error {
 
 func (s *Service) acceptLoop() {
 	defer close(s.acceptDone)
+	s.acceptLoopBody()
+}
+
+func (s *Service) acceptLoopBody() {
 	for {
-		conn, err := s.listener.Accept()
+		s.mu.Lock()
+		listener := s.listener
+		s.mu.Unlock()
+		if listener == nil {
+			return
+		}
+		conn, err := listener.Accept()
 		if err != nil {
 			return
 		}

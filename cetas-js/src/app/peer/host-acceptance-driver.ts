@@ -38,7 +38,6 @@ if (home === "" || workspace === "" || sessionId === "") {
 
 // The bridge snapshots these at construction; set them before it exists so a
 // host started without them cannot silently compose a different surface.
-process.env.CETAS_PEER_ENABLED = "1";
 process.env.CETAS_PEER_DELEGATE = "1";
 process.env.CETAS_PEER_INBOUND = "accept";
 

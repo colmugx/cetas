@@ -486,3 +486,81 @@ func TestCorrelationCollisionIsRefusedAndKeepsTheOriginalReply(t *testing.T) {
 		t.Fatalf("reply routed to the wrong request: %+v", first)
 	}
 }
+
+func TestSameSessionSharedOccupancyAndHandoff(t *testing.T) {
+	dir := filepath.Join(shortDir(t), "p")
+	recA := &recorder{}
+	recB := &recorder{}
+	occupantA, err := StartShared(Config{
+		Dir:            dir,
+		SessionID:      "cetas-shared-0",
+		Surface:        SurfaceGo,
+		Cwd:            "/workspace/shared",
+		Model:          "test/model",
+		PermissionMode: "workspace_write",
+		Deliver:        recA.deliver,
+	})
+	if err != nil {
+		t.Fatalf("occupant A StartShared: %v", err)
+	}
+	t.Cleanup(func() { _ = occupantA.Close() })
+
+	// A second Cetas instance entering the exact same session must succeed
+	// without master/slave failure, and can immediately discover and message
+	// other sessions.
+	occupantB, err := StartShared(Config{
+		Dir:            dir,
+		SessionID:      "cetas-shared-0",
+		Surface:        SurfaceJS,
+		Cwd:            "/workspace/shared",
+		Model:          "test/model",
+		PermissionMode: "workspace_write",
+		Deliver:        recB.deliver,
+	})
+	if err != nil {
+		t.Fatalf("occupant B StartShared: %v", err)
+	}
+	t.Cleanup(func() { _ = occupantB.Close() })
+
+	observer := startSender(t, dir, "cetas-observer-0")
+	ctx := context.Background()
+
+	// Both occupantA and occupantB can list and send to observer.
+	peersFromB, err := occupantB.List(ctx)
+	if err != nil || len(peersFromB) != 1 || peersFromB[0].SessionID != "cetas-observer-0" {
+		t.Fatalf("occupant B List: %+v, %v", peersFromB, err)
+	}
+
+	// Occupant A leaves the session: the session must remain live because
+	// Occupant B is still inside and promotes to hold the lease and listener.
+	if err := occupantA.Close(); err != nil {
+		t.Fatalf("occupant A Close: %v", err)
+	}
+
+	var promoted Descriptor
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		d, err := observer.Inspect(ctx, "cetas-shared-0")
+		if err == nil && d.Surface == SurfaceJS {
+			promoted = d
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("occupant B did not promote after occupant A left: last err=%v, desc=%+v", err, d)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	ack, err := observer.Send(ctx, promoted, "msg_after_handoff", "still alive")
+	if err != nil || ack.Status != AckAccepted || recB.count() != 1 {
+		t.Fatalf("send after handoff: ack=%+v, err=%v, recB=%d", ack, err, recB.count())
+	}
+
+	// Only after the last occupant (B) leaves is the session endpoint released.
+	if err := occupantB.Close(); err != nil {
+		t.Fatalf("occupant B Close: %v", err)
+	}
+	if _, err := observer.Inspect(ctx, "cetas-shared-0"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session survived after all occupants left: %v", err)
+	}
+}

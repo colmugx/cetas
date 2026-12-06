@@ -278,6 +278,7 @@ export class PeerRuntime {
   private readonly delegateFn?: PeerRuntimeOptions["delegate"];
   private server?: Server;
   private leaseFd?: number;
+  private standbyTimer?: ReturnType<typeof setInterval>;
   private closed = false;
   private inboxDepth = 0;
   private readonly seen = new Map<string, number>();
@@ -300,21 +301,25 @@ export class PeerRuntime {
   }
 
   static async start(opts: PeerRuntimeOptions): Promise<PeerRuntime> {
-    // Peer credentials and a kernel lease are preconditions, not options:
-    // without them there is no endpoint to publish, so M7 stays off.
+    return PeerRuntime.startInternal(opts, false);
+  }
+
+  /**
+   * Join `opts.sessionId` in symmetric same-session full-duplex mode.
+   * When another Cetas instance already holds the session lease, this instance
+   * starts immediately with full outbound peer capabilities and promotes itself
+   * to own the lease and listener as soon as earlier occupants leave, so the
+   * session endpoint is only released when all Cetas instances leave.
+   */
+  static async startShared(opts: PeerRuntimeOptions): Promise<PeerRuntime> {
+    return PeerRuntime.startInternal(opts, true);
+  }
+
+  private static async startInternal(opts: PeerRuntimeOptions, shared: boolean): Promise<PeerRuntime> {
     await ensurePeerKernel();
     ensurePrivateDir(opts.dir);
     const endpoint = endpointFor(opts.dir, opts.sessionId);
     const leasePath = path.join(opts.dir, `${opts.sessionId}.lock`);
-    const leaseFd = acquireKernelLease(leasePath);
-    // The lease is the cross-process claim. A live endpoint is the second
-    // witness, because flock does not separate two processes of the same
-    // binary on every platform (see `kernel.ts`). A stale socket from a crashed
-    // owner answers nothing and is replaced by `listen`.
-    if (await probeEndpoint(endpoint)) {
-      releaseKernelLease(leaseFd);
-      throw new PeerLeaseHeldError("peer owner lease is already held");
-    }
     const runtime = new PeerRuntime(opts, {
       protocol: PEER_PROTOCOL,
       session_id: opts.sessionId,
@@ -329,6 +334,21 @@ export class PeerRuntime {
       started_at_ms: opts.startedAtMs ?? Date.now(),
       capabilities: capabilitiesFor(opts),
     });
+    let leaseFd: number | undefined;
+    try {
+      leaseFd = acquireKernelLease(leasePath);
+      if (await probeEndpoint(endpoint)) {
+        releaseKernelLease(leaseFd);
+        leaseFd = undefined;
+        throw new PeerLeaseHeldError("peer owner lease is already held");
+      }
+    } catch (error) {
+      if (shared && error instanceof PeerLeaseHeldError) {
+        runtime.startStandbyPromotion(leasePath);
+        return runtime;
+      }
+      throw error;
+    }
     runtime.leaseFd = leaseFd;
     try {
       await runtime.listen();
@@ -338,6 +358,40 @@ export class PeerRuntime {
       throw error;
     }
     return runtime;
+  }
+
+  private startStandbyPromotion(leasePath: string): void {
+    let promoting = false;
+    const timer = setInterval(() => {
+      if (this.closed || this.leaseFd !== undefined || promoting) return;
+      promoting = true;
+      void (async () => {
+        let fd: number | undefined;
+        try {
+          fd = acquireKernelLease(leasePath);
+          if (this.closed || (await probeEndpoint(this.descriptor.endpoint))) {
+            releaseKernelLease(fd);
+            return;
+          }
+          this.leaseFd = fd;
+          this.descriptor.pid = process.pid;
+          await this.listen();
+          await this.publish();
+          if (this.standbyTimer !== undefined) {
+            clearInterval(this.standbyTimer);
+            this.standbyTimer = undefined;
+          }
+        } catch {
+          if (fd !== undefined && this.leaseFd !== fd) {
+            releaseKernelLease(fd);
+          }
+        } finally {
+          promoting = false;
+        }
+      })();
+    }, 100);
+    timer.unref?.();
+    this.standbyTimer = timer;
   }
 
   /**
@@ -398,7 +452,9 @@ export class PeerRuntime {
     if (this.closed || this.descriptor.busy === busy) return;
     this.descriptor.busy = busy;
     if (!busy) this.resolveIdleWaiters(true);
-    await this.publish();
+    if (this.leaseFd !== undefined) {
+      await this.publish();
+    }
   }
 
   /** Resolve every waiter; `idle` false means "the endpoint is going away". */
@@ -566,6 +622,10 @@ export class PeerRuntime {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.standbyTimer !== undefined) {
+      clearInterval(this.standbyTimer);
+      this.standbyTimer = undefined;
+    }
     this.held.clear();
     // Waiting subscriptions end with the endpoint instead of holding their
     // connections for the rest of their deadlines.
@@ -583,16 +643,16 @@ export class PeerRuntime {
       this.server.close(() => resolve());
     });
     this.server = undefined;
-    for (const file of [`${this.descriptor.session_id}.json`, `${this.descriptor.session_id}.sock`]) {
-      try {
-        const full = path.join(this.dir, file);
-        const info = fs.lstatSync(full);
-        if (!info.isSymbolicLink() && ownedByCurrentUser(info)) fs.unlinkSync(full);
-      } catch {
-        // Already gone.
-      }
-    }
     if (this.leaseFd !== undefined) {
+      for (const file of [`${this.descriptor.session_id}.json`, `${this.descriptor.session_id}.sock`]) {
+        try {
+          const full = path.join(this.dir, file);
+          const info = fs.lstatSync(full);
+          if (!info.isSymbolicLink() && ownedByCurrentUser(info)) fs.unlinkSync(full);
+        } catch {
+          // Already gone.
+        }
+      }
       releaseKernelLease(this.leaseFd);
       this.leaseFd = undefined;
       try {
@@ -1088,11 +1148,6 @@ function lineReader(socket: Socket, timeoutMs: number): LineReader {
 /** The directory this process publishes into: `<home>/.cetas/peers`. */
 export function peerDir(home: string): string {
   return path.join(home, ".cetas", "peers");
-}
-
-/** Explicit host opt-in; Web, ACP, Run, and Memoh never read it. */
-export function jsPeerEnabled(): boolean {
-  return process.env.CETAS_PEER_ENABLED === "1";
 }
 
 /** Explicit opt-in for bounded inbound `peer_delegate` (read-only child). */

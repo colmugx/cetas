@@ -10,7 +10,6 @@ import {
   PeerRuntime,
   defaultPolicy,
   jsPeerDelegateEnabled,
-  jsPeerEnabled,
   newId,
   peerDir,
   type DelegateBudget,
@@ -208,13 +207,9 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
     await this.loadPiPackages(config.home);
     this.peerCwd = config.cwd;
     this.peerPermission = config.permissionMode ?? "workspace_write";
-    // M7 is opt-in and installed before composition: a host that never calls
-    // this composes no peer tool surface at all.
-    if (jsPeerEnabled()) {
-      peerExports.cetas_js_set_peer_callbacks({
-        request: (json: string) => this.handlePeerRequest(json),
-      });
-    }
+    peerExports.cetas_js_set_peer_callbacks({
+      request: (json: string) => this.handlePeerRequest(json),
+    });
     const agent = await moonbit.cetas_js_runtime_create_agent(
       this.runtimeValue,
       (eventJson: string) => {
@@ -373,7 +368,7 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
    * FFI — the MoonBit export follows the bridge's empty-string convention.
    */
   private ensurePeer(sessionId: string): void {
-    if (!jsPeerEnabled() || sessionId === "" || !this.agentValue) return;
+    if (sessionId === "" || !this.agentValue) return;
     if (this.peerSession === sessionId) return;
     const previous = this.peerRuntime;
     this.peerRuntime = undefined;
@@ -383,7 +378,7 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
     const start = async (): Promise<void> => {
       if (previous) await previous.close();
       try {
-        const runtime = await PeerRuntime.start({
+        const runtime = await PeerRuntime.startShared({
           dir: peerDir(this.peerHome),
           sessionId,
           cwd: this.peerCwd,
@@ -418,8 +413,7 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
   /**
    * Run one inbound delegated task through the composed read-only child
    * composer. The MoonBit envelope carries either the bounded summary or an
-   * explicit failure; the runtime turns a rejection into a correlated error
-   * reply, so a failed delegate never looks like a successful empty answer.
+   * explicit error; neither case touches the parent session's transcript.
    */
   private async runPeerDelegate(
     agent: moonbit.CetasJsAgent,
