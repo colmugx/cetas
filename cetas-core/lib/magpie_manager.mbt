@@ -118,7 +118,11 @@ pub async fn read_magpie_host_settings(
   let model : String? = match fields.get("model") {
     Some(Json::String(value)) => {
       let trimmed = value.trim().to_owned()
-      if trimmed == "" { None } else { Some(trimmed) }
+      if trimmed == "" {
+        None
+      } else {
+        Some(trimmed)
+      }
     }
     Some(Json::Null) | None => None
     Some(_) =>
@@ -130,7 +134,11 @@ pub async fn read_magpie_host_settings(
   let effort : String? = match fields.get("reasoning_effort") {
     Some(Json::String(value)) => {
       let trimmed = value.trim().to_owned()
-      if trimmed == "" { None } else { Some(trimmed) }
+      if trimmed == "" {
+        None
+      } else {
+        Some(trimmed)
+      }
     }
     Some(Json::Null) | None => None
     Some(_) =>
@@ -139,16 +147,19 @@ pub async fn read_magpie_host_settings(
         detail="settings.reasoning_effort must be a string",
       )
   }
-  let gateway_key : String? = match (cred_store.read(MAGPIE_PROVIDER_ID) catch {
-    _ => None
-  }) {
+  let gateway_key : String? = match
+    (cred_store.read(MAGPIE_PROVIDER_ID) catch { _ => None }) {
     Some(ApiKey({ secret, .. })) => {
       let trimmed = secret.trim().to_owned()
-      if trimmed == "" { None } else { Some(trimmed) }
+      if trimmed == "" {
+        None
+      } else {
+        Some(trimmed)
+      }
     }
     _ => None
   }
-  Some({ base_url, enabled, gateway_key, model, effort })
+  Some({ base_url, enabled, gateway_key, model, effort, })
 }
 
 ///|
@@ -186,10 +197,7 @@ pub fn bind_magpie_manager(
     transport~,
   )
   let config_error = fn(message : String) -> @posoco.CompositionError {
-    @posoco.CompositionError::ManifestSchemaError(
-      manifest_id~,
-      detail=message,
-    )
+    @posoco.CompositionError::ManifestSchemaError(manifest_id~, detail=message)
   }
   let config = match settings.base_url {
     Some(base_url) =>
@@ -214,7 +222,7 @@ pub fn bind_magpie_manager(
           raise config_error("magpie config rejected: " + error.to_string())
       }
   }
-  { runtime, config, transport }
+  { runtime, config, transport, }
 }
 
 ///|
@@ -663,7 +671,7 @@ pub fn ModelManagerFace::manager_subagent_extension(
         transport=binding.transport,
         report_sink=fn(_report) { () },
       )
-      ({ manager, port, manifest_id: child_manifest_id } : MagpieChildModel)
+      ({ manager, port, manifest_id: child_manifest_id, } : MagpieChildModel)
       as &@posoco.Extension
     }
   }
@@ -687,11 +695,9 @@ impl @posoco.Extension for MagpieChildModel with fn extension_id(
 impl @posoco.Extension for MagpieChildModel with fn manifest(
   self : MagpieChildModel,
 ) -> @posoco.ExtensionManifest {
-  @posoco.ExtensionManifest(
-    id=self.manifest_id,
-    models=[self.port],
-    lifecycle=[self],
-  )
+  @posoco.ExtensionManifest(id=self.manifest_id, models=[self.port], lifecycle=[
+    self,
+  ])
 }
 
 ///|

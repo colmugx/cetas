@@ -1,7 +1,5 @@
-using @cetas_core {
-  shell_platform_is_windows,
-  canonical_cetas_tool_name,
-}
+///|
+using @cetas_core {shell_platform_is_windows, canonical_cetas_tool_name}
 
 ///|
 /// Public console composition. Keys, packages, and shared assembly live in

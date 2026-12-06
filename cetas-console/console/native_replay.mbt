@@ -248,11 +248,7 @@ fn NativeReplayReader::record_anchors(
     self.tail_window = self.chunk_bytes[filled - 64:filled].to_owned()
   } else {
     let prev_len = self.tail_window.length()
-    let keep_prev = if prev_len + filled > 64 {
-      64 - filled
-    } else {
-      prev_len
-    }
+    let keep_prev = if prev_len + filled > 64 { 64 - filled } else { prev_len }
     let combined = FixedArray::make(keep_prev + filled, b'\x00')
     if keep_prev > 0 {
       FixedArray::blit_from_bytes(
@@ -270,7 +266,8 @@ fn NativeReplayReader::record_anchors(
       0,
       filled,
     )
-    self.tail_window = combined.unsafe_reinterpret_as_bytes()[0:keep_prev + filled].to_owned()
+    self.tail_window = combined.unsafe_reinterpret_as_bytes()[0:keep_prev +
+    filled].to_owned()
   }
 }
 
@@ -371,9 +368,7 @@ fn NativeReplayReader::captured_ends_with_newline(
     return Some(true)
   }
   if self.loaded_end == self.size && self.tail_window.length() > 0 {
-    Some(
-      self.tail_window.unsafe_get(self.tail_window.length() - 1) == b'\n',
-    )
+    Some(self.tail_window.unsafe_get(self.tail_window.length() - 1) == b'\n')
   } else {
     None
   }

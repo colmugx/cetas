@@ -1,4 +1,3 @@
-
 ///|
 /// Stateful-runtime variant used by the TypeScript application. All provider
 /// catalog construction for one application instance shares this runtime's

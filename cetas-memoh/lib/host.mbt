@@ -130,7 +130,7 @@ priv struct SessionIdState {
 }
 
 ///|
-let session_id_state : SessionIdState = { last_ms: 0L, seq: 0 }
+let session_id_state : SessionIdState = { last_ms: 0L, seq: 0, }
 
 ///|
 /// Every id this runtime mints carries this prefix, and `session/resume`
@@ -195,7 +195,7 @@ fn memoh_gateway_mcp_config(
   mcp_servers : @acp.ProtocolNullable[Array[@acp.McpServer]],
 ) -> @mcp.MCPServerConfig raise @memoh.MemohError {
   let gateway = @memoh.memoh_tools_mcp_config(mcp_servers)
-  { ..gateway, era: @client.ProtocolEra::Legacy }
+  { ..gateway, era: @client.ProtocolEra::Legacy, }
 }
 
 ///|
@@ -219,10 +219,7 @@ async fn restore_memoh_session_selection(
           _ => return
         }
         match effort {
-          Some(value) =>
-            router.select_effort(slot_id, value) catch {
-              _ => ()
-            }
+          Some(value) => router.select_effort(slot_id, value) catch { _ => () }
           None => ()
         }
         bridge.set_context_window(router_context_window(router))
@@ -476,7 +473,7 @@ async fn MemohHost::build_session(
     }
   }
   let memoh = @memoh.Memoh()
-  let memoh_hook = MemohTurnContextHook::{ memoh, mcp_bridge: mcp_tools }
+  let memoh_hook = MemohTurnContextHook::{ memoh, mcp_bridge: mcp_tools, }
   let store = @fs_session.JsonlSessionStore(
     sessions_path(self.home),
     selection_control=Some(router as &@modelmgmt.ModelManagerControl),
@@ -524,7 +521,8 @@ async fn MemohHost::build_session(
       @mcp.McpRuntime(
         bridge=mcp_bridge,
         fallback=base_runtime as &@runtime.Runtime,
-      ) as &@runtime.Runtime
+      )
+      as &@runtime.Runtime
     None => base_runtime as &@runtime.Runtime
   }
   let agent = @posoco.Agent::with_runtime(
@@ -787,11 +785,11 @@ pub async fn MemohHost::handle_prompt(
     let stop_reason = session.bridge.stop_reason()
     settled.val = Some(
       match (stop_reason, failure) {
-        (@acp.StopReason::Cancelled, _) => Ok({ stop_reason, meta: Omitted })
-        (_, None) => Ok({ stop_reason, meta: Omitted })
+        (@acp.StopReason::Cancelled, _) => Ok({ stop_reason, meta: Omitted, })
+        (_, None) => Ok({ stop_reason, meta: Omitted, })
         (_, Some(error)) =>
           if prompt_failure_is_cancelled(error) {
-            Ok({ stop_reason: @acp.StopReason::Cancelled, meta: Omitted })
+            Ok({ stop_reason: @acp.StopReason::Cancelled, meta: Omitted, })
           } else {
             let detail = prompt_failure_detail(error)
             memoh_warn(
@@ -866,7 +864,7 @@ pub async fn MemohHost::handle_set_config_option(
             ")\n",
           )
       }
-      { config_options, meta: Omitted }
+      { config_options, meta: Omitted, }
     }
     Err(message) =>
       raise @acp.HandlerError::Application(message="cetas-memoh: " + message)
@@ -932,7 +930,7 @@ pub async fn MemohHost::handle_close(
     Some(session) => self.retire(params.session_id, session)
     None => ()
   }
-  { meta: Omitted }
+  { meta: Omitted, }
 }
 
 ///|

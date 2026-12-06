@@ -11,7 +11,7 @@ fn memoh_select_option(
   value : String,
   name : String,
 ) -> @acp.SessionConfigSelectOption {
-  { value, name, description: Omitted, meta: Omitted }
+  { value, name, description: Omitted, meta: Omitted, }
 }
 
 ///|

@@ -37,29 +37,28 @@ async fn ConsoleRuntime::ensure_workspace(
   self.begin_composing()
   defer self.end_composing()
   let built : Result[WorkspaceRuntime, String] = @async.protect_from_cancel(async fn() {
-      Ok(
-        build_workspace(
-          self.fs,
-          self.home,
-          normalized,
-          self.group,
-          self.lifetime_group,
-          self.hub,
-          self.ui_registry,
-          mode,
-          self.label,
-          self.protocol,
-          self.native_ui,
-          self.native_pi_enabled,
-          self.herdr_presence,
-          self.session_backend,
-          self.credential_commands,
-        ),
-      ) catch {
-        error => Err(error.to_string())
-      }
-    },
-  ) catch {
+    Ok(
+      build_workspace(
+        self.fs,
+        self.home,
+        normalized,
+        self.group,
+        self.lifetime_group,
+        self.hub,
+        self.ui_registry,
+        mode,
+        self.label,
+        self.protocol,
+        self.native_ui,
+        self.native_pi_enabled,
+        self.herdr_presence,
+        self.session_backend,
+        self.credential_commands,
+      ),
+    ) catch {
+      error => Err(error.to_string())
+    }
+  }) catch {
     error => return Err(error.to_string())
   }
   match built {
@@ -329,6 +328,7 @@ async fn ConsoleRuntime::persist_model_selection(
 }
 
 ///|
+
 ///|
 /// Synchronize a session handle's cached model/effort fields from its authoritative
 /// `ModelManagerFace`, persist the selection to `~/.cetas/settings.json`, emit
@@ -348,6 +348,7 @@ async fn ConsoleRuntime::sync_handle_model_selection(
   handle.manager.manager_publish_status(handle.manager_events)
 }
 
+///|
 pub async fn ConsoleRuntime::switch_model(
   self : ConsoleRuntime,
   slot_id : String,

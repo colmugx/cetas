@@ -156,7 +156,7 @@ fn prompt_with_turn_context(
 async test "multi-turn history and model selection persist across session/resume without duplicating memoh-context" {
   @async.with_task_group(group => {
     let home = "/tmp/cetas-memoh-resume-test-" + @async.now().to_string()
-    let recorder = RecordingModelPort::{ seen_messages: [] }
+    let recorder = RecordingModelPort::{ seen_messages: [], }
     let catalog = recording_catalog(recorder as &@posoco.ModelPort)
     let host1 = gate_host_with_home(group, catalog, home)
     let context = gate_context()

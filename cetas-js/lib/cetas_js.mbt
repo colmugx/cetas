@@ -1,4 +1,3 @@
-
 ///|
 /// Plain positional constructor — no labeled, no optional, no defaults.
 /// `permission_mode` is `"readonly" | "workspace_write" | "interactive" |

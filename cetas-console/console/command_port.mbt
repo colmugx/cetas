@@ -69,8 +69,7 @@ pub async fn ConsoleRuntime::invoke_registered_command(
   let handle = self.active().active()
   match
     (handle.manager.manager_intercept_model_command(handle.agent, id, args) catch {
-      error =>
-        Some(@posoco.CommandOutcome::Failure(reason=error.to_string()))
+      error => Some(@posoco.CommandOutcome::Failure(reason=error.to_string()))
     }) {
     Some(outcome) => {
       if outcome is Success(..) {
@@ -86,7 +85,12 @@ pub async fn ConsoleRuntime::invoke_registered_command(
       let outcome = port.invoke(id, args) catch {
         error => @posoco.CommandOutcome::Failure(reason=error.to_string())
       }
-      if (id == "model" || id == "effort" || id == "decision" || id == "magpie_model") &&
+      if (
+          id == "model" ||
+          id == "effort" ||
+          id == "decision" ||
+          id == "magpie_model"
+        ) &&
         outcome is Success(..) {
         self.sync_handle_model_selection(handle)
       }

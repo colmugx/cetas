@@ -107,10 +107,8 @@ fn gate_host_with_home(
     catalogs: [catalog],
     model_metadata: @llm.ModelMetadata(),
     credential_store: (
-      @credentials.FileProviderCredentialStore(
-        fs,
-        home + "/credentials",
-      ) : &@oauth.ProviderCredentialStore),
+      @credentials.FileProviderCredentialStore(fs, home + "/credentials") :
+      &@oauth.ProviderCredentialStore),
     mcp_group: group,
     sessions: Map::from_array([]),
   }
@@ -151,7 +149,7 @@ fn gate_context() -> @acp.AgentContext {
 /// One user turn carrying the host context every Memoh prompt must supply.
 fn gate_prompt() -> Array[@acp.ContentBlock] {
   [
-    @acp.ContentBlock::Text({ annotations: Omitted, text: "hi", meta: Omitted }),
+    @acp.ContentBlock::Text({ annotations: Omitted, text: "hi", meta: Omitted, }),
     @acp.ContentBlock::Resource({
       annotations: Omitted,
       resource: @acp.EmbeddedResourceResource::Text({
@@ -168,7 +166,7 @@ fn gate_prompt() -> Array[@acp.ContentBlock] {
 ///|
 async test "two sessions in one process turn concurrently and cancel alone" {
   @async.with_task_group(group => {
-    let port = GateModelPort::{ entered: 0, peak: 0, released: false }
+    let port = GateModelPort::{ entered: 0, peak: 0, released: false, }
     let port_ref : &@posoco.ModelPort = port
     let host = gate_host(group, gate_catalog(port_ref))
     let context = gate_context()
@@ -255,7 +253,7 @@ async test "two sessions in one process turn concurrently and cancel alone" {
     assert_eq(port.peak, 2)
 
     // Cancelling one session's turn must not touch the other.
-    host.handle_cancel(context, { session_id: first, meta: Omitted })
+    host.handle_cancel(context, { session_id: first, meta: Omitted, })
     port.released = true
 
     let first_result = run_first.wait() catch {
@@ -281,7 +279,7 @@ async test "two sessions in one process turn concurrently and cancel alone" {
     }
 
     // Closing one session must leave the other live and untouched.
-    ignore(host.handle_close(context, { session_id: first, meta: Omitted }))
+    ignore(host.handle_close(context, { session_id: first, meta: Omitted, }))
     assert_true(host.sessions.get(first) is None)
     assert_true(host.sessions.get(second) is Some(_))
   })
