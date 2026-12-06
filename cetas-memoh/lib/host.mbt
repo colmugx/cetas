@@ -61,13 +61,13 @@ impl @posoco.PipelineHook for MemohTurnContextHook with fn before_model(
   } else {
     messages
   }
-  @posoco.PipelineHook::before_model(self.memoh, cleaned)
+  self.memoh.before_model(cleaned)
 }
 
 ///|
 impl @posoco.PipelineHook for MemohTurnContextHook with fn on_post_event(
   self : MemohTurnContextHook,
-  _scope : @posoco.InvocationScope,
+  _scope : @posoco.EventScope?,
   stage : @posoco.HookStage,
 ) -> Unit {
   match stage {
@@ -77,7 +77,8 @@ impl @posoco.PipelineHook for MemohTurnContextHook with fn on_post_event(
         | @posoco.ToolOutcome::SuccessWithAttachments(..) =>
           if is_memoh_catalog_mutation_tool(call.name.to_string()) {
             match self.mcp_bridge {
-              Some(bridge) => ignore(bridge.refresh_tools())
+              Some(bridge) =>
+                ignore(bridge.refresh_tools() catch { _ => Ok(()) })
               None => ()
             }
           }
@@ -95,30 +96,17 @@ impl @posoco.PipelineHook for MemohTurnContextHook with fn on_turn_end(
 }
 
 ///|
-extend MemohTurnContextHook with @posoco.PipelineHook::{
-  before_model,
-  before_tool,
-  on_post_event,
-  on_turn_begin,
-  on_turn_end,
+impl @posoco.Extension for MemohTurnContextHook with fn extension_id(
+  _self : MemohTurnContextHook,
+) -> String {
+  "posoco_ext_memoh"
 }
 
 ///|
 impl @posoco.Extension for MemohTurnContextHook with fn manifest(
   self : MemohTurnContextHook,
 ) -> @posoco.ExtensionManifest {
-  @posoco.extension_manifest(
-    id="posoco_ext_memoh",
-    hooks=[self as &@posoco.PipelineHook],
-  )
-}
-
-///|
-extend MemohTurnContextHook with @posoco.Extension::{
-  manifest,
-  extension_id,
-  on_register,
-  on_shutdown,
+  @posoco.ExtensionManifest(id="posoco_ext_memoh", hooks=[self])
 }
 
 ///|
@@ -540,10 +528,10 @@ async fn MemohHost::build_session(
     None => base_runtime as &@runtime.Runtime
   }
   let agent = @posoco.Agent::with_runtime(
-    runtime,
     exts~,
     config~,
     events=@posoco.EventSystem(),
+    runtime~,
   ) catch {
     error => {
       match mcp_tools {

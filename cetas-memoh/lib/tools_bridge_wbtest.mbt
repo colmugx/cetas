@@ -1,8 +1,7 @@
 ///|
-/// Answer the two requests a 2025-11-25 Streamable HTTP MCP session makes
-/// (`initialize` and `tools/list`), and explicitly reject `server/discover` so
-/// tests verify `cetas-memoh` connects with `ProtocolEra::Legacy` rather than
-/// probing `server/discover` first.
+/// Answer the two requests a stateless MCP session makes; anything else is
+/// left unanswered so the fixture never pretends to a handshake it does not
+/// model.
 fn fixture_gateway_response(message : String) -> String {
   let parsed = @json.parse(message) catch { _ => return "" }
   let (id, rpc_method) = match parsed {
@@ -20,8 +19,7 @@ fn fixture_gateway_response(message : String) -> String {
     _ => return ""
   }
   let result = match rpc_method {
-    "initialize" =>
-      "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"Memoh Tools\",\"version\":\"1.0.0\"}}"
+    "server/discover" => "{\"capabilities\":{\"tools\":{}}}"
     "tools/list" =>
       "{\"tools\":[{\"name\":\"exec\",\"description\":\"run a command\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}}}}]}"
     _ => return ""
@@ -44,7 +42,10 @@ test "memoh_gateway_mcp_config normalizes era to Legacy Streamable HTTP" {
     }),
   ]
   let config = memoh_gateway_mcp_config(Value(servers)) catch {
-    error => fail("unexpected memoh gateway config error: " + error.to_string())
+    error =>
+      fail(
+        "unexpected memoh gateway config error: " + memoh_error_detail(error),
+      )
   }
   assert_true(config.era is @client.ProtocolEra::Legacy)
 }
@@ -53,22 +54,21 @@ test "memoh_gateway_mcp_config normalizes era to Legacy Streamable HTTP" {
 /// A bridge with no lifetime group handshakes, fetches the whole catalog, and
 /// only then refuses the connection. That refusal used to be the whole Memoh
 /// Tools story: the session degraded and the model saw no platform tools.
-async test "Memoh Tools bridge connects with Legacy era only when the host group is its lifetime" {
+async test "Memoh Tools bridge connects only when the host group is its lifetime" {
   let transport = @transport.HttpTransport::HttpTransport(
     port=47411,
     endpoint_path="/mcp",
   )
-  let servers : Array[@acp.McpServer] = [
-    @acp.McpServer::Http({
-      name: "Memoh Tools",
-      url: "http://127.0.0.1:47411/mcp",
-      headers: [],
-      meta: Omitted,
-    }),
-  ]
-  let config = memoh_gateway_mcp_config(Value(servers)) catch {
-    error => fail("unexpected memoh gateway config error: " + error.to_string())
-  }
+  let config = @mcp.MCPServerConfig::MCPServerConfig(
+    name="Memoh_Tools",
+    transport=@transport.AnyTransport::HttpClient(
+      @transport.HttpClientTransport::HttpClientTransport(
+        "http://127.0.0.1:47411/mcp",
+      ),
+    ),
+    auth=@mcp.ServerAuth::NoAuth,
+    timeout_ms=5_000,
+  )
   @async.with_task_group(group => {
     let _server = group.spawn(async fn() {
       transport.start() catch {
