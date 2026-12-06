@@ -260,6 +260,27 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.deferredDialogs = append(m.deferredDialogs, msg)
 			return m, nil
 		}
+		if msg.name == "credentials" {
+			var outcome struct {
+				Status   string `json:"status"`
+				Type     string `json:"type"`
+				Feedback string `json:"feedback"`
+				Reason   string `json:"reason"`
+			}
+			if json.Unmarshal(msg.payload, &outcome) == nil && outcome.Status != "started" && outcome.Type != "" {
+				m.commandRequestInFlight = ""
+				switch outcome.Type {
+				case "success":
+					m.status = "/credentials complete"
+					if outcome.Feedback != "" {
+						m.transcript = append(m.transcript, ui.SanitizeSGR(outcome.Feedback))
+						m.refreshTranscript()
+					}
+				case "failure":
+					m.err = "/credentials: " + outcome.Reason
+				}
+			}
+		}
 		if msg.name == "login" {
 			var started struct {
 				Status   string `json:"status"`

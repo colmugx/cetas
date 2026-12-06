@@ -1,4 +1,19 @@
 ///|
+fn keychain_osstatus_hint(status : Int32) -> String {
+  match status {
+    -25308 =>
+      "OSStatus -25308 (errSecInteractionNotAllowed: Keychain is locked or running in a headless/SSH session; unlock with `security unlock-keychain`)"
+    -25293 =>
+      "OSStatus -25293 (errSecAuthFailed: Keychain authorization was denied or password was incorrect)"
+    -128 =>
+      "OSStatus -128 (errSecUserCanceled: Keychain prompt was cancelled by the user)"
+    -25295 =>
+      "OSStatus -25295 (errSecNoDefaultKeychain: no default user Keychain is configured)"
+    code => "OSStatus \{code}"
+  }
+}
+
+///|
 /// The host injects the addon callbacks per runtime. It uses the same
 /// string-to-Promise<string> FFI shape as a UI request, but no credential
 /// record ever goes through the UI callback.
@@ -84,8 +99,13 @@ async fn JsKeychainStore::call(
               "Keychain credential storage is unavailable",
             )
           } else {
+            let detail = match fields.get("status") {
+              Some(Json::Number(code, ..)) =>
+                ": " + keychain_osstatus_hint(code.to_int())
+              _ => ""
+            }
             raise @oauth.OAuthError::HttpError(
-              "Keychain credential \{op} failed",
+              "Keychain credential \{op} failed\{detail}",
             )
           }
         _ => raise @oauth.OAuthError::ParseError("invalid Keychain response")
