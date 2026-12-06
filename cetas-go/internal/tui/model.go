@@ -29,6 +29,13 @@ type Runtime interface {
 type runtimeHost = Runtime
 type Startup func() (Runtime, bool, error)
 
+// LaunchOptions configures optional direct-message startup and session resume
+// when Cetas is launched from the CLI or an external agent/multiplexer.
+type LaunchOptions struct {
+	InitialPrompt  string
+	InitialSession string
+}
+
 type clockTick time.Time
 type warmMarkdownMsg struct{}
 
@@ -197,6 +204,11 @@ type model struct {
 	session                string
 	status                 string
 	err                    string
+	// CLI-supplied initial session and prompt, dispatched once the runtime
+	// attaches and settles on the target session.
+	initialPrompt     string
+	initialSession    string
+	initialDispatched bool
 	// Retain the original startup cause even when the user later presses
 	// Enter or opens a picker without a connected host.
 	startupFailure  string
@@ -272,9 +284,15 @@ func (m *model) warmMarkdown() {
 }
 
 func New(start Startup, version string) tea.Model {
+	return NewWithOptions(start, version, LaunchOptions{})
+}
+
+func NewWithOptions(start Startup, version string, opts LaunchOptions) tea.Model {
 	m := newModel()
 	m.start = start
 	m.version = version
+	m.initialPrompt = strings.TrimSpace(opts.InitialPrompt)
+	m.initialSession = strings.TrimSpace(opts.InitialSession)
 	return m
 }
 func (m model) boot() tea.Msg {

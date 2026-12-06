@@ -15,7 +15,13 @@ import { resolveLocale, setLocale } from "./src/i18n/index.ts";
 import { TuiAltScreen } from "@earendil-works/pi-tui";
 
 import { buildCetasHostConfig, CetasApplication, type CetasHostConfig } from "./src/app/index.ts";
-import { CETAS_JS_USAGE, parseCetasJsCli, type ParsedCetasJsCli } from "./src/app/host-config.ts";
+import {
+  CETAS_JS_USAGE,
+  dispatchInitialCetasJsLaunch,
+  parseCetasJsCli,
+  type InitialLaunchTarget,
+  type ParsedCetasJsCli,
+} from "./src/app/host-config.ts";
 import { bootstrapSettings } from "./src/app/settings-bootstrap.ts";
 import { runUpdateCheck, updateNoticeMessage } from "./src/app/update-check.ts";
 import { cetasVersion, detectChannel, detectPackageManager } from "./src/app/version.ts";
@@ -67,7 +73,7 @@ async function main(): Promise<void> {
     versionNote,
   });
   await bootstrapSettings(config.home);
-  const sessionId = cli.initialSessionId ?? newSessionId();
+  const sessionId = newSessionId();
   // The shell is constructed before the agent exists, so it receives the
   // mutable Map and the active bridge's catalog is merged in on every state
   // change (first "ready" publication and later recompositions). Tool rows
@@ -116,8 +122,6 @@ async function main(): Promise<void> {
     home: config.home,
     maxToolRounds: config.maxToolRounds,
     initialSessionId: sessionId,
-    ...(cli.initialPrompt !== undefined ? { initialPrompt: cli.initialPrompt } : {}),
-    ...(cli.initialSessionId !== undefined ? { resumeInitialSession: true } : {}),
     toolLabels,
     versionInfo,
     openBoardUrl: openInBrowser,
@@ -151,7 +155,8 @@ async function main(): Promise<void> {
   stopSurface = (outputBroken) => shell.stopForHostFault(outputBroken);
   process.on("SIGINT", () => shell.requestShutdown(0));
   process.on("SIGTERM", () => shell.requestShutdown(0));
-  await shell.start();
+  const snapshot = await shell.start();
+  dispatchInitialCetasJsLaunch(shell as unknown as InitialLaunchTarget, cli, snapshot);
   // Fire-and-forget, channel-scoped, at most once per 24h; a hit surfaces as
   // a muted transcript notice. Never awaited so startup latency is zero.
   if (versionInfo.channel !== "dev") {
