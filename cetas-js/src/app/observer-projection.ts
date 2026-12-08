@@ -37,6 +37,9 @@ export function projectObserverEvent(raw: string): ObserverProjection {
 export function projectObserverEventFromRecord(value: unknown): ObserverProjection {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
   const event = value as Record<string, unknown>;
+  // Remote peer-mirrored session events render in the UI observer without
+  // mutating this process's local operation coordinator state.
+  if (event.remote === true) return {};
   const type = typeof event.type === "string" ? event.type : undefined;
   if (type === "message_applied" || type === "message_undelivered") {
     const delivery = projectDeliveryFact(type, event);
