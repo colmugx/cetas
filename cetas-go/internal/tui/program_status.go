@@ -46,7 +46,9 @@ func (m model) projectProgramStatus() programStatus {
 		return report("blocked", "question", i18n.T("status.waiting_response"))
 	case m.needsSetup:
 		return report("blocked", "auth", i18n.T("status.connect_provider"))
-	case m.running || m.switchInFlight != "":
+	case m.turnFSM.IsRetrying():
+		return report("working", "", m.turnFSM.RetryDetail())
+	case m.running || m.turnFSM.IsBusy() || m.switchInFlight != "":
 		return report("working", "", i18n.T("status.working"))
 	case m.turnOutcome == turnFailed:
 		// error survives until the user looks; the next activity replaces it.
