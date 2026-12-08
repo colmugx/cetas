@@ -32,15 +32,15 @@ type RuntimeGuest interface {
 // Command is a Pi-registered host command, kept separate from Posoco tools.
 // Only descriptors, never JavaScript closures, cross the Bun/Go boundary.
 type Command struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	Description string `json:"description"`
-	Category    string `json:"category"`
-	CType       string `json:"ctype"`
-	Params      []any  `json:"params"`
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Description string   `json:"description"`
+	Category    string   `json:"category"`
+	CType       string   `json:"ctype"`
+	Params      []any    `json:"params"`
 	Aliases     []string `json:"aliases"`
-	Visible     bool   `json:"visible"`
-	Shortcut    string `json:"shortcut,omitempty"`
+	Visible     bool     `json:"visible"`
+	Shortcut    string   `json:"shortcut,omitempty"`
 }
 
 type CommandOutcome struct {
@@ -74,35 +74,35 @@ type Commander interface {
 }
 
 type bunReply struct {
-	ID         uint64   `json:"id"`
-	Kind       string   `json:"kind"`
-	Tools      []Tool   `json:"tools"`
-	Generation uint64   `json:"generation"`
-	Commands []Command `json:"commands"`
-	CommandGeneration uint64 `json:"commandGeneration"`
-	Outcome CommandOutcome `json:"outcome"`
-	Entries []PiCustomEntry `json:"entries"`
-	Messages []PiOutgoingMessage `json:"messages"`
-	Warnings   []string `json:"warnings"`
-	Result     Result   `json:"result"`
-	Error      string   `json:"error"`
+	ID                uint64              `json:"id"`
+	Kind              string              `json:"kind"`
+	Tools             []Tool              `json:"tools"`
+	Generation        uint64              `json:"generation"`
+	Commands          []Command           `json:"commands"`
+	CommandGeneration uint64              `json:"commandGeneration"`
+	Outcome           CommandOutcome      `json:"outcome"`
+	Entries           []PiCustomEntry     `json:"entries"`
+	Messages          []PiOutgoingMessage `json:"messages"`
+	Warnings          []string            `json:"warnings"`
+	Result            Result              `json:"result"`
+	Error             string              `json:"error"`
 }
 type BunGuest struct {
-	mu         sync.Mutex
-	cmd        *exec.Cmd
-	input      io.WriteCloser
-	output     *bufio.Scanner
-	done       chan error
-	script     string
-	cwd        string
-	next       uint64
-	catalog    []Tool
-	generation uint64
-	commands []Command
+	mu                sync.Mutex
+	cmd               *exec.Cmd
+	input             io.WriteCloser
+	output            *bufio.Scanner
+	done              chan error
+	script            string
+	cwd               string
+	next              uint64
+	catalog           []Tool
+	generation        uint64
+	commands          []Command
 	commandGeneration uint64
-	warnings   []string
-	events     EventBridge
-	closeOnce  sync.Once
+	warnings          []string
+	events            EventBridge
+	closeOnce         sync.Once
 }
 
 // The Bun subprocess must not inherit provider tokens, SDK keys or Cetas
@@ -275,7 +275,7 @@ func (g *BunGuest) PendingOutbox() (PiOutbox, error) {
 	if err != nil {
 		return PiOutbox{}, err
 	}
-	return PiOutbox{Entries:reply.Entries, Messages:reply.Messages}, nil
+	return PiOutbox{Entries: reply.Entries, Messages: reply.Messages}, nil
 }
 
 func (g *BunGuest) AckOutbox(entryIDs, messageIDs []string) error {
@@ -290,7 +290,7 @@ func (g *BunGuest) AckOutbox(entryIDs, messageIDs []string) error {
 		messageIDs = []string{}
 	}
 	_, err := g.request("ack-outbox", map[string]any{
-		"entryIds":entryIDs, "messageIds":messageIDs,
+		"entryIds": entryIDs, "messageIds": messageIDs,
 	})
 	return err
 }

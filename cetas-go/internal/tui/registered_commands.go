@@ -138,6 +138,7 @@ func (m *model) commandSuggestions(value string) []slashSuggestion {
 	})
 	return suggestions
 }
+
 // piShortcutCommand dispatches only shortcuts actually registered by a live
 // Pi guest. Hidden slash entries remain keyboard-only, while native reserved
 // keybindings retain priority in the model event handler.

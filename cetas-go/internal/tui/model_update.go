@@ -15,7 +15,6 @@ import (
 	"github.com/colmugx/cetas/cetas-go/internal/wire"
 )
 
-
 // maybeDispatchInitial drives CLI-supplied `--session <id>` and initial prompt
 // submission once the runtime is attached and ready. If provider setup or a
 // startup/session-switch failure blocks auto-submission, the initial prompt is

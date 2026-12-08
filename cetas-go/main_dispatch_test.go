@@ -39,10 +39,10 @@ func TestParseCLIDirectPromptAndSessionFlags(t *testing.T) {
 			wantPrompt: "review PR #202",
 		},
 		{
-			name:       "short -p flag and -s session",
-			args:       []string{"-s", "cetas-42", "-p", "continue step 2"},
-			wantAction: actionTUI,
-			wantPrompt: "continue step 2",
+			name:        "short -p flag and -s session",
+			args:        []string{"-s", "cetas-42", "-p", "continue step 2"},
+			wantAction:  actionTUI,
+			wantPrompt:  "continue step 2",
 			wantSession: "cetas-42",
 		},
 		{
@@ -53,10 +53,10 @@ func TestParseCLIDirectPromptAndSessionFlags(t *testing.T) {
 			wantSession: "cetas-99",
 		},
 		{
-			name:       "double-dash allows flag-like prompt text",
-			args:       []string{"--session", "cetas-7", "--", "--version", "check"},
-			wantAction: actionTUI,
-			wantPrompt: "--version check",
+			name:        "double-dash allows flag-like prompt text",
+			args:        []string{"--session", "cetas-7", "--", "--version", "check"},
+			wantAction:  actionTUI,
+			wantPrompt:  "--version check",
 			wantSession: "cetas-7",
 		},
 		{
@@ -72,9 +72,9 @@ func TestParseCLIDirectPromptAndSessionFlags(t *testing.T) {
 			wantSubcommand: "acp",
 		},
 		{
-			name:       "reject combining -p and positional prompt",
-			args:       []string{"-p", "first", "second"},
-			wantErr:    "cannot be combined",
+			name:    "reject combining -p and positional prompt",
+			args:    []string{"-p", "first", "second"},
+			wantErr: "cannot be combined",
 		},
 		{
 			name:    "reject unknown flag before --",

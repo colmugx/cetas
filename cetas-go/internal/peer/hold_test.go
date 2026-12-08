@@ -233,4 +233,3 @@ func TestCloseDropsHeldMail(t *testing.T) {
 		t.Fatalf("closed endpoint kept %d held messages", len(held))
 	}
 }
-

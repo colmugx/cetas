@@ -207,7 +207,7 @@ func TestBunGuestPiCommandAndShortcutBridge(t *testing.T) {
 	dir := filepath.Join(home, ".cetas", "pi-packages", "node_modules", "fixture")
 	for path, content := range map[string]string{
 		filepath.Join(home, ".cetas", "pi-packages.json"): `{"packages":["fixture"]}`,
-		filepath.Join(dir, "package.json"): `{"name":"fixture","pi":{"extensions":["./dist"]}}`,
+		filepath.Join(dir, "package.json"):                `{"name":"fixture","pi":{"extensions":["./dist"]}}`,
 		filepath.Join(dir, "dist", "index.js"): `export default function(pi) {
   pi.registerCommand("websearch", {
     description: "Open web search curator",
@@ -278,7 +278,7 @@ func TestBunGuestPiCommandModelRegistryContext(t *testing.T) {
 	dir := filepath.Join(home, ".cetas", "pi-packages", "node_modules", "fixture")
 	for path, content := range map[string]string{
 		filepath.Join(home, ".cetas", "pi-packages.json"): `{"packages":["fixture"]}`,
-		filepath.Join(dir, "package.json"): `{"name":"fixture","pi":{"extensions":["./dist"]}}`,
+		filepath.Join(dir, "package.json"):                `{"name":"fixture","pi":{"extensions":["./dist"]}}`,
 		filepath.Join(dir, "dist", "index.js"): `export default function(pi) {
   pi.registerCommand("websearch", {
     description: "Probe pi-web-access's model registry usage",

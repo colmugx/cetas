@@ -96,19 +96,19 @@ const (
 )
 
 type model struct {
-	start          Startup
-	version        string
-	fragments      map[int]toolFragment
-	surface        surfaceState
-	host           runtimeHost
-	feed           <-chan wire.Event
-	textarea       composer.Model
-	blocks         map[int]transcriptui.Block
-	viewport       viewport.Model
-	virtualScroll  *virtualTranscript
-	document       documentState
-	presentation   presentationFrame
-	replay         *pagedReplay
+	start         Startup
+	version       string
+	fragments     map[int]toolFragment
+	surface       surfaceState
+	host          runtimeHost
+	feed          <-chan wire.Event
+	textarea      composer.Model
+	blocks        map[int]transcriptui.Block
+	viewport      viewport.Model
+	virtualScroll *virtualTranscript
+	document      documentState
+	presentation  presentationFrame
+	replay        *pagedReplay
 	// replayLiveFrom is the document's live-tail watermark: the journal
 	// boundary the last successful index/install left behind, for the session
 	// the document was built for. Only blocks past it may be adopted into the

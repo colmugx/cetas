@@ -306,7 +306,7 @@ func (s *piSupervisor) seedEntries(sessionID string, guest nativepi.RuntimeGuest
 	}
 	var envelope struct {
 		SessionID string `json:"session_id"`
-		Error string `json:"error"`
+		Error     string `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return err
@@ -370,7 +370,7 @@ func (s *piSupervisor) flushOutbox(sessionID string, guest nativepi.RuntimeGuest
 		})
 		cancel()
 		var response struct {
-			OK bool `json:"ok"`
+			OK    bool   `json:"ok"`
 			Error string `json:"error"`
 		}
 		if requestErr == nil {
@@ -401,7 +401,7 @@ func (s *piSupervisor) flushOutbox(sessionID string, guest nativepi.RuntimeGuest
 			cancel()
 			var result struct {
 				TurnID string `json:"turn_id"`
-				Error string `json:"error"`
+				Error  string `json:"error"`
 			}
 			if requestErr == nil {
 				requestErr = json.Unmarshal(raw, &result)
@@ -425,13 +425,13 @@ func (s *piSupervisor) flushOutbox(sessionID string, guest nativepi.RuntimeGuest
 			continue
 		}
 		payload, err := json.Marshal(map[string]any{
-			"type":"pi.message", "session_id":sessionID, "message":message.Text,
+			"type": "pi.message", "session_id": sessionID, "message": message.Text,
 		})
 		if err != nil {
 			break
 		}
 		select {
-		case s.host.events <- Event{Type:"pi.message", Raw:payload}:
+		case s.host.events <- Event{Type: "pi.message", Raw: payload}:
 			messageIDs = append(messageIDs, message.ID)
 		default:
 			s.host.report(fmt.Errorf("Pi message %s: UI event queue full", sessionID))

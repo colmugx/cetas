@@ -63,7 +63,6 @@ func TestSessionEventCursorRuntimeRestartRequiresSnapshot(t *testing.T) {
 	}
 }
 
-
 func TestSessionEventCursorRequiresSnapshotBaseline(t *testing.T) {
 	m := newModel()
 	defer m.Close()
