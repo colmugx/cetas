@@ -782,6 +782,26 @@ fn ticket_run_status(tickets : BoardWorkHost, task_id : String) -> String {
 }
 
 ///|
+/// Poll until the ticket runtime reports `status` for one task and return it.
+/// The board stage and the run status are separate observable writes, so a
+/// stage poll can win the race against the run bookkeeping.
+async fn wait_ticket_status(
+  tickets : BoardWorkHost,
+  task_id : String,
+  status : String,
+) -> String {
+  let mut current = ""
+  for _ in 0..<150 {
+    current = ticket_run_status(tickets, task_id)
+    if current == status {
+      return current
+    }
+    @async.sleep(20)
+  }
+  current
+}
+
+///|
 /// The result text of the ticket runtime's current run for one task, or "".
 fn ticket_run_result(tickets : BoardWorkHost, task_id : String) -> String {
   match tickets.run_for(task_id) {
@@ -881,7 +901,7 @@ async test "ticket retry from review starts a fresh child session" {
     assert_eq(wait_ticket_stage(board, "task-1", "review"), "review")
     let first_session = ticket_run_session(tickets, "task-1")
     assert_true(first_session != "")
-    assert_eq(ticket_run_status(tickets, "task-1"), "review")
+    assert_eq(wait_ticket_status(tickets, "task-1", "review"), "review")
     // Review is retryable: the ticket moves back to Ready and fresh RD/SET/TE
     // runs start instead of resuming the completed ones.
     let retried = match tickets.retry("task-1") {
@@ -899,7 +919,7 @@ async test "ticket retry from review starts a fresh child session" {
     assert_true(
       tickets.state_json().stringify().contains("retry attempt result"),
     )
-    assert_eq(ticket_run_status(tickets, "task-1"), "review")
+    assert_eq(wait_ticket_status(tickets, "task-1", "review"), "review")
   })
 }
 
@@ -986,7 +1006,7 @@ async test "ticket retry from suspended starts a fresh child session" {
     assert_true(
       tickets.state_json().stringify().contains("retried after suspension"),
     )
-    assert_eq(ticket_run_status(tickets, "task-1"), "review")
+    assert_eq(wait_ticket_status(tickets, "task-1", "review"), "review")
   })
 }
 
@@ -1507,7 +1527,7 @@ async test "ticket request changes records the feedback, returns the ticket to R
         "first attempt verification result",
       ),
     )
-    assert_eq(ticket_run_status(tickets, "task-1"), "review")
+    assert_eq(wait_ticket_status(tickets, "task-1", "review"), "review")
   })
 }
 
@@ -1631,7 +1651,7 @@ async test "ticket request changes rejects empty feedback and a ticket without a
     }
     // Rejection is a no-op: no new run, no new model call, and the ticket is
     // still the one that was under review.
-    assert_eq(ticket_run_status(tickets, "task-1"), "review")
+    assert_eq(wait_ticket_status(tickets, "task-1", "review"), "review")
     assert_eq(snapshot_task_text(board, "task-1", "stage"), "review")
     // RD, SET and TE each called the model once for the only attempt.
     assert_eq(model.call_count(), 3)
@@ -2145,7 +2165,7 @@ async test "ticket run persists the submitted work report instead of the minimal
     assert_eq(report_json_text(verification[0], "result"), "passed")
     assert_eq(report_json_text(verification[0], "label"), "moon test lib")
     assert_eq(wait_ticket_stage(board, "task-1", "review"), "review")
-    assert_eq(ticket_run_status(tickets, "task-1"), "review")
+    assert_eq(wait_ticket_status(tickets, "task-1", "review"), "review")
     // Progress collected during the run is projected for the drawer.
     assert_true(
       tickets

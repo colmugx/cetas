@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getLocale, normalizeLocale, resolveLocale, saveLocalePreference, setLocale, t, tf } from "./index.ts";
+import type { Locale } from "./index.ts";
 
 afterEach(() => setLocale("en-US"));
 
@@ -44,7 +45,7 @@ interface LocaleContractCase {
   args: string[];
   env: Record<string, string>;
   settings?: string;
-  locale?: string;
+  locale?: Locale;
   error?: boolean;
 }
 
@@ -59,6 +60,7 @@ for (const fixture of contract) {
       }
       const resolve = () => resolveLocale({ argv: fixture.args, env: fixture.env, home, systemLocale: "en-US" });
       if (fixture.error) expect(resolve).toThrow();
+      else if (fixture.locale === undefined) throw new Error(`contract case "${fixture.name}" asserts a locale but declares none`);
       else expect(resolve()).toBe(fixture.locale);
     } finally { rmSync(home, { recursive: true, force: true }); }
   });

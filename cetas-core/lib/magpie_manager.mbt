@@ -78,7 +78,9 @@ pub async fn read_magpie_host_settings(
     return None
   }
   let mut base_url : String? = None
-  let mut enabled = false
+  // Choosing Magpie as the manager enables it; `magpie.enabled: false` is the
+  // explicit kill switch, never the absence of the key.
+  let mut enabled = true
   match fields.get("magpie") {
     Some(Json::Object(magpie)) => {
       match magpie.get("base_url") {

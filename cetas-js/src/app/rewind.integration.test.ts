@@ -194,8 +194,14 @@ describe("cetas_js_rewind wire format", () => {
         const replacementTranscript = await Bun.file(sessionPath).text();
         expect(replacementTranscript).toContain("replacement question");
         expect(replacementTranscript).toContain("replacement reply");
-        expect(replacementTranscript).not.toContain("follow-up");
-        expect(replacementTranscript).not.toContain("second reply");
+        // The persisted file also carries the system prompt, which quotes
+        // workspace and environment text verbatim; only the message lines are
+        // the transcript this assertion is about.
+        const replacementMessageLines = jsonlLines(replacementTranscript)
+          .slice(1)
+          .filter((line) => !line.includes("\"role\":\"system\""));
+        expect(replacementMessageLines.join("\n")).not.toContain("follow-up");
+        expect(replacementMessageLines.join("\n")).not.toContain("second reply");
       } finally {
         await cetas_js_shutdown(agent);
       }
