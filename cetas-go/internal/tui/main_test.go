@@ -425,7 +425,9 @@ func TestCredentialsCommandCompletionUpdatesTranscriptAndStatus(t *testing.T) {
 	host := &credentialsHost{}
 	m := newModel()
 	m.host = host
-	_ = m.command("/credentials keychain")
+	if cmd := m.command("/credentials keychain"); cmd != nil {
+		_ = cmd()
+	}
 	reqID, ok := host.args["request_id"].(string)
 	if !ok || reqID == "" {
 		t.Fatalf("expected correlated request_id on /credentials: %#v", host.args)
@@ -433,5 +435,20 @@ func TestCredentialsCommandCompletionUpdatesTranscriptAndStatus(t *testing.T) {
 	m.applyEvent(event(`{"type":"command.completed","command_id":"credentials","request_id":"` + reqID + `","outcome":{"type":"success","feedback":"Credential storage set to keychain. Restart Cetas to use it."}}`))
 	if m.status != "/credentials complete" || len(m.transcript) == 0 || !strings.Contains(m.transcript[len(m.transcript)-1], "Credential storage set to keychain") {
 		t.Fatalf("/credentials completion not rendered: status=%q transcript=%#v", m.status, m.transcript)
+	}
+}
+
+func TestRemotePeerTurnRendersUserPromptAndStreamingReply(t *testing.T) {
+	m := newModel()
+	m.session = "s-shared"
+	m.applyEvent(event(`{"type":"turn.accepted","session_id":"s-shared","prompt":"hello from cetas-js","remote":true}`))
+	if !m.running || len(m.transcript) != 1 || !strings.Contains(m.transcript[0], "hello from cetas-js") {
+		t.Fatalf("remote user prompt not rendered: running=%v transcript=%#v", m.running, m.transcript)
+	}
+	m.applyEvent(event(`{"type":"assistant.text_delta","session_id":"s-shared","delta":"replying ","remote":true}`))
+	m.applyEvent(event(`{"type":"assistant.text_delta","session_id":"s-shared","delta":"in full duplex","remote":true}`))
+	m.applyEvent(event(`{"type":"turn.completed","session_id":"s-shared","text":"replying in full duplex","remote":true}`))
+	if m.running || len(m.transcript) != 2 || m.transcript[1] != "replying in full duplex" {
+		t.Fatalf("remote streaming reply did not settle: running=%v transcript=%#v", m.running, m.transcript)
 	}
 }
