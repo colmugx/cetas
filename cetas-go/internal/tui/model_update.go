@@ -15,7 +15,6 @@ import (
 	"github.com/colmugx/cetas/cetas-go/internal/wire"
 )
 
-
 // maybeDispatchInitial drives CLI-supplied `--session <id>` and initial prompt
 // submission once the runtime is attached and ready. If provider setup or a
 // startup/session-switch failure blocks auto-submission, the initial prompt is
@@ -181,7 +180,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if meta.Type == "session.snapshot" && !meta.Busy && meta.SessionID == m.session && len(m.followups) > 0 && next == "" {
 				next = m.followups[0]
 				m.followups = m.followups[1:]
-				m.running = true
+				m.turnFSM.OnSubmit()
+				m.syncTurnFlags()
 			}
 		}
 		m.refreshTranscript()
@@ -197,8 +197,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.closed {
 			m.flushAssistant()
-			m.running = false
-			m.aborting = false
+			m.turnFSM.OnSessionReset()
+			m.syncTurnFlags()
 			m.followups = nil
 			m.authID = ""
 			m.Close()
@@ -266,8 +266,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.err = msg.name + ": " + msg.err.Error()
 			if msg.name == "turn_start" {
-				m.running = false
-				m.aborting = false
+				m.turnFSM.OnDispatchRejected()
+				m.syncTurnFlags()
 				m.restoreFollowupsToComposer()
 			}
 			if msg.name == "switch_session" {
@@ -288,8 +288,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if json.Unmarshal(msg.payload, &failure) == nil && failure.Error != "" {
 			m.err = msg.name + ": " + failure.Error
 			if msg.name == "turn_start" {
-				m.running = false
-				m.aborting = false
+				m.turnFSM.OnDispatchRejected()
+				m.syncTurnFlags()
 				m.restoreFollowupsToComposer()
 			}
 			if msg.name == "switch_session" {
@@ -459,7 +459,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.textarea.Focus()
 				m.streaming = ""
 				m.reasoning = ""
-				m.running = false
+				m.turnFSM.OnSessionReset()
+				m.syncTurnFlags()
 				m.followups = nil
 				return m, m.startPagedReplay()
 			}
@@ -478,14 +479,14 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.modalItems = nil
 				m.modalValues = nil
 				for _, v := range payload.Sessions {
-					title := v.Title
-					if title == "" {
-						title = v.ID
+					label := v.ID
+					if v.Title != "" {
+						label += " — " + v.Title
 					}
 					if v.Active {
-						title = "● " + title
+						label += " (active)"
 					}
-					m.modalItems = append(m.modalItems, title)
+					m.modalItems = append(m.modalItems, label)
 					m.modalValues = append(m.modalValues, v.ID)
 				}
 			}
@@ -493,10 +494,11 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.name == "providers" {
 			var payload struct {
 				Providers []struct {
-					ID       string   `json:"id"`
-					Name     string   `json:"name"`
-					SignedIn bool     `json:"signed_in"`
-					Methods  []string `json:"methods"`
+					ID      string `json:"id"`
+					Name    string `json:"name"`
+					Methods []struct {
+						ID string `json:"id"`
+					} `json:"methods"`
 				} `json:"providers"`
 			}
 			if json.Unmarshal(msg.payload, &payload) == nil {
@@ -505,52 +507,33 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.modalItems = nil
 				m.modalValues = nil
 				m.providerMethods = map[string][]string{}
-				if m.needsSetup {
-					m.modalPrompt = "First-run setup: choose a provider to connect"
-				}
-				for _, v := range payload.Providers {
-					title := v.Name
-					if title == "" {
-						title = v.ID
+				for _, p := range payload.Providers {
+					methods := make([]string, 0, len(p.Methods))
+					for _, method := range p.Methods {
+						methods = append(methods, method.ID)
 					}
-					m.providerMethods[v.ID] = v.Methods
-					if v.SignedIn {
-						title = "● " + title
+					m.providerMethods[p.ID] = methods
+					label := p.Name
+					if label == "" {
+						label = p.ID
 					}
-					if len(v.Methods) > 0 {
-						title += " (" + strings.Join(v.Methods, "/") + ")"
-					}
-					m.modalItems = append(m.modalItems, title)
-					m.modalValues = append(m.modalValues, v.ID)
-				}
-				if m.needsSetup && len(m.modalItems) == 0 {
-					m.modal = ""
-					m.err = "No authentication providers are available. Check the provider configuration."
-					m.modalPrompt = ""
+					m.modalItems = append(m.modalItems, label)
+					m.modalValues = append(m.modalValues, p.ID)
 				}
 			}
 		}
-		if msg.name == "switch_session" || msg.name == "new_session" {
-			var ack struct {
-				Status string `json:"status"`
-			}
-			if json.Unmarshal(msg.payload, &ack) == nil && ack.Status == "switching" {
-				// The runtime composes the target in the background; the picker's job
-				// is done and `session.switched` completes the switch as an event.
-				if m.switchInFlight != "" {
-					m.closeSessionPicker()
-					m.status = i18n.T("status.loading_session")
-				}
+		if msg.name == "switch_session" {
+			// Legacy/embedded hosts that do not emit session.switched still reply
+			// synchronously to switch_session. If session.switched already handled
+			// this switch, switchInFlight is empty and this reply is a no-op.
+			if m.switchInFlight == "" {
 				return m, nil
 			}
 			var payload struct {
 				SessionID string `json:"session_id"`
 			}
 			if json.Unmarshal(msg.payload, &payload) == nil && payload.SessionID != "" {
-				// A synchronous host reply: retire the picker and its epoch so the
-				// window cannot be chosen from twice, then restart the replay.
 				m.switchInFlight = ""
-				m.closeSessionPicker()
 				retired := m.retireSessionPresentation()
 				m.session = payload.SessionID
 				m.welcomeHidden = msg.name != "new_session"
@@ -565,7 +548,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.toolIndex = nil
 				m.streaming = ""
 				m.reasoning = ""
-				m.running = false
+				m.turnFSM.OnSessionReset()
+				m.syncTurnFlags()
 				m.followups = nil
 				initial := m.maybeDispatchInitial()
 				return m, tea.Batch(retired, m.startPagedReplay(), request(m.host, "commands", map[string]any{}), initial)
@@ -720,7 +704,8 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		key := msg.String()
 		if m.turnOutcome != "" {
 			// Typing resets the done/error record; the next report replaces it.
-			m.turnOutcome, m.turnOutcomeDetail = "", ""
+			m.turnFSM.ClearOutcome()
+			m.syncTurnFlags()
 		}
 		if key == "ctrl+c" {
 			return m, tea.Quit
@@ -965,7 +950,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.completionPrefix = value[:at]
 				m.completionToken = value[at:]
 				if value[at] == '@' {
-					return m, request(m.host, "file_search", map[string]any{"q": value[at+1:]})
+					return m, request(m.host, "file_search", map[string]any{"query": value[at+1:]})
 				}
 				return m, request(m.host, "skills", map[string]any{})
 			}
@@ -979,14 +964,18 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshTranscript()
 			return m, nil
 		case "esc":
-			if m.host != nil && m.running {
-				if m.aborting {
+			if m.host != nil && (m.running || m.turnFSM.IsBusy()) {
+				if m.aborting || m.turnFSM.IsAborting() {
 					// One abort is already in flight; re-issuing per press only floods
 					// the dispatcher.
 					return m, nil
 				}
 				m.lastEscape = time.Time{}
-				m.aborting = true
+				if m.turnFSM.phase == turnPhaseIdle {
+					m.turnFSM.OnSubmit()
+				}
+				m.turnFSM.OnAbortRequested()
+				m.syncTurnFlags()
 				m.status = i18n.T("status.aborting")
 				return m, request(m.host, "turn_abort", map[string]any{})
 			}
