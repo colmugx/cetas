@@ -116,7 +116,19 @@ export class OperationCoordinator {
       projected?: boolean;
     } = {},
   ): OperationLease | undefined {
-    if (this.shutdownRequested || this.active !== undefined) return undefined;
+    if (this.shutdownRequested) return undefined;
+    if (this.active !== undefined) {
+      // A newly admitted projected core operation (wakeup / rate-limit resume)
+      // must never be blocked or stranded by a previous lease that is already
+      // in its finalizing phase: settle the dying lease cleanly first.
+      if (options.projected === true && this.active.phase === "finalizing") {
+        const dying = this.active;
+        this.active = undefined;
+        dying.resolveSettled();
+      } else {
+        return undefined;
+      }
+    }
     // A compact request reserves the next Agent operation while it interrupts
     // and drains the previous owner. No fresh host turn may jump ahead of it
     // (the compact itself claims the reservation). A projected core

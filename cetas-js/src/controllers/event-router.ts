@@ -1,5 +1,6 @@
 import { type Component } from "@earendil-works/pi-tui";
 import type { BridgeMessage, CetasEvent } from "../events.ts";
+import { TurnStateMachine, type TurnFsmSnapshot } from "../app/turn-fsm.ts";
 import type { SubagentActivityStore } from "./subagent-activity.ts";
 import {
   AssistantMessage,
@@ -76,6 +77,11 @@ export class EventRouter {
   private toolStream: ToolStreamingController | null = null;
   private toolRows = new Map<string, ToolRow>();
   private metadataWarnings = new Set<string>();
+  private readonly turnFsm = new TurnStateMachine();
+
+  get turnSnapshot(): TurnFsmSnapshot {
+    return this.turnFsm.snapshot();
+  }
 
   constructor(private readonly cb: EventRouterCallbacks) {}
 
@@ -124,6 +130,9 @@ export class EventRouter {
         );
         break;
       case "session_redirect":
+        if (this.turnFsm.snapshot().busy) {
+          this.endTurn();
+        }
         this.cb.addTranscriptChild(
           systemNotice(`↻ redirect: ${ev.from} → ${ev.to}`),
         );
@@ -179,7 +188,7 @@ export class EventRouter {
           ev.source === "cetas-js.bridge" &&
           ev.label === "session_model_restored"
         ) {
-          const data = ev.data !== null && typeof ev.data === "object" ? ev.data : {};
+          const data = ev.data !== null && typeof data === "object" ? ev.data : {};
           const model = "model_id" in data && typeof data.model_id === "string"
             ? data.model_id
             : "unknown";
@@ -412,6 +421,7 @@ export class EventRouter {
       toolFactory,
     );
     this.toolRows.clear();
+    this.turnFsm.onTurnStarted("thinking");
     this.cb.setStatus("working", "thinking");
   }
 
@@ -424,6 +434,7 @@ export class EventRouter {
     // Drop pending tool-args state; mounted rows stay as frozen children.
     this.toolStream?.endTurn();
     this.toolStream = null;
+    this.turnFsm.onTurnSettled();
     this.cb.setStatus("idle");
     this.toolRows.clear();
   }
