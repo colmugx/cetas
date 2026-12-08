@@ -22,7 +22,12 @@ pub fn parse_invocation(
       "--" => break
       "--help" | "-h" => return Ok(Help)
       "--version" => return Ok(Version)
-      "--model" | "--effort" | "--session" | "--permission" | "-p" | "--prompt" => {
+      "--model"
+      | "--effort"
+      | "--session"
+      | "--permission"
+      | "-p"
+      | "--prompt" => {
         if argv.get(i + 1) is Some("--") {
           break
         }
