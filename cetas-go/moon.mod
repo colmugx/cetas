@@ -17,7 +17,7 @@ preferred_target = "native"
 supported_targets = "native"
 
 import {
-  "colmugx/posoco@0.28.1",
+  "colmugx/posoco@0.28.2",
   "colmugx/cetas-core@0.2.0",
   "colmugx/cetas-console@0.1.0",
   "colmugx/posoco-ext-permission@0.2.1",
