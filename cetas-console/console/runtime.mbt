@@ -541,7 +541,7 @@ fn ConsoleRuntime::launch_handle_turn(
     // Shutdown may arrive before this accepted turn enters the Agent.
     // Do not admit it after the serving-lifetime session scope is released.
     if self.stopping {
-      handle.observer.emit_turn_failed("runtime is shutting down")
+      handle.observer.finish_host_turn(Err("runtime is shutting down"))
       handle.busy = false
       return
     }
@@ -551,8 +551,8 @@ fn ConsoleRuntime::launch_handle_turn(
       error => Err(error)
     }
     match outcome {
-      Ok(text) => handle.observer.emit_turn_completed(text)
-      Err(error) => handle.observer.emit_turn_failed(error.to_string())
+      Ok(text) => handle.observer.finish_host_turn(Ok(text))
+      Err(error) => handle.observer.finish_host_turn(Err(error.to_string()))
     }
     handle.busy = false
     emit_workspace_snapshot(workspace, handle)
@@ -792,7 +792,7 @@ async fn compose_session_agent(
       ])
     None => ()
   }
-  {
+  let handle : SessionHandle = {
     agent,
     events: session.events,
     session_id,
@@ -815,6 +815,16 @@ async fn compose_session_agent(
     children,
     close,
   }
+  handle.observer.set_autonomous_settled_hook(fn() {
+    handle.observer.emit_snapshot(
+      handle.model,
+      handle.effort,
+      handle.cwd,
+      false,
+      permission_mode_name(handle.policy.mode),
+    )
+  })
+  handle
 }
 
 ///|
