@@ -284,6 +284,16 @@ func (h *Host) PiAvailable() bool { return h.piAvailable }
 func (h *Host) Events() <-chan Event { return h.events }
 func (h *Host) Errors() <-chan error { return h.problems }
 
+// injectPeerEvent forwards a same-session peer synchronization frame into the
+// host event stream so the TUI renders remote turns in real time.
+func (h *Host) injectPeerEvent(evt Event) {
+	select {
+	case h.events <- evt:
+	case <-h.done:
+	default:
+	}
+}
+
 func (h *Host) report(err error) {
 	select {
 	case h.problems <- err:

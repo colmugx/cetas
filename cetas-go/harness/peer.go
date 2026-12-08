@@ -83,7 +83,7 @@ func (p *peerHost) handle(kind string, payload []byte) {
 		return
 	}
 	switch kind {
-	case "infra.boot", "infra.state":
+	case "infra.boot", "infra.state", "infra.ready":
 		var frame struct {
 			Status   string `json:"status"`
 			Snapshot struct {
@@ -93,7 +93,10 @@ func (p *peerHost) handle(kind string, payload []byte) {
 				Permission string `json:"permission"`
 			} `json:"snapshot"`
 		}
-		if err := json.Unmarshal(payload, &frame); err != nil || frame.Status != "ready" {
+		if err := json.Unmarshal(payload, &frame); err != nil {
+			return
+		}
+		if frame.Status != "ready" && (kind != "infra.ready" || frame.Snapshot.SessionID == "") {
 			return
 		}
 		p.bind(frame.Snapshot.SessionID, frame.Snapshot.Cwd, frame.Snapshot.Model, frame.Snapshot.Permission)
@@ -111,6 +114,23 @@ func (p *peerHost) handle(kind string, payload []byte) {
 			return
 		}
 		p.bind(frame.Snapshot.SessionID, frame.Snapshot.Cwd, frame.Snapshot.Model, frame.Snapshot.Permission)
+	case "session.redirect":
+		var frame struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		}
+		if err := json.Unmarshal(payload, &frame); err != nil || frame.To == "" {
+			return
+		}
+		p.mu.Lock()
+		match := frame.From == p.sessionID
+		cwd, model, perm := p.cwd, p.model, p.perm
+		p.mu.Unlock()
+		if match {
+			p.bind(frame.To, cwd, model, perm)
+		}
+	case "turn.accepted":
+		p.broadcastSessionFrame(payload)
 	case "turn.started":
 		p.mu.Lock()
 		p.busy = true
@@ -126,7 +146,10 @@ func (p *peerHost) handle(kind string, payload []byte) {
 		if service != nil {
 			_ = service.SetBusy(true)
 		}
-	case "turn.completed", "turn.failed":
+		p.broadcastSessionFrame(payload)
+	case "assistant.text_delta", "assistant.reasoning_delta", "tool.args_delta", "tool.started", "tool.completed":
+		p.broadcastSessionFrame(payload)
+	case "turn.completed", "turn.failed", "turn.abort_result", "turn.cancelled":
 		p.mu.Lock()
 		p.busy = false
 		// A terminal without a `turn.started` means the wake command was
@@ -141,6 +164,7 @@ func (p *peerHost) handle(kind string, payload []byte) {
 		if service != nil {
 			_ = service.SetBusy(false)
 		}
+		p.broadcastSessionFrame(payload)
 		go p.flush()
 	case "message.applied":
 		p.settleInjected(payload, true)
@@ -151,6 +175,85 @@ func (p *peerHost) handle(kind string, payload []byte) {
 	case "peer.host.delegate_result":
 		p.handleDelegateResult(payload)
 	}
+}
+
+func (p *peerHost) broadcastSessionFrame(payload []byte) {
+	p.mu.Lock()
+	service := p.service
+	sessionID := p.sessionID
+	p.mu.Unlock()
+	if service == nil || sessionID == "" {
+		return
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		return
+	}
+	var isRemote bool
+	if rem, ok := raw["remote"]; ok && json.Unmarshal(rem, &isRemote) == nil && isRemote {
+		return
+	}
+	var frameSession string
+	if sidRaw, ok := raw["session_id"]; ok && json.Unmarshal(sidRaw, &frameSession) == nil && frameSession != "" && frameSession != sessionID {
+		return
+	}
+	sidBytes, _ := json.Marshal(sessionID)
+	raw["session_id"] = sidBytes
+	raw["remote"] = json.RawMessage("true")
+	delete(raw, "runtime_epoch")
+	delete(raw, "cursor")
+	delete(raw, "cursor_advance")
+	delete(raw, "high_water_cursor")
+	delete(raw, "seq")
+	delete(raw, "event_id")
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return
+	}
+	service.BroadcastSessionEvent(encoded)
+}
+
+func (p *peerHost) onSessionEvent(eventJSON []byte) {
+	if p == nil || p.host == nil || len(eventJSON) == 0 {
+		return
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(eventJSON, &raw); err != nil {
+		return
+	}
+	var eventType string
+	if typeRaw, ok := raw["type"]; !ok || json.Unmarshal(typeRaw, &eventType) != nil || eventType == "" {
+		return
+	}
+	p.mu.Lock()
+	sessionID := p.sessionID
+	if sessionID == "" {
+		p.mu.Unlock()
+		return
+	}
+	switch eventType {
+	case "turn.accepted", "turn.started":
+		p.busy = true
+	case "turn.completed", "turn.failed", "turn.abort_result", "turn.cancelled":
+		p.busy = false
+	}
+	p.mu.Unlock()
+
+	sidBytes, _ := json.Marshal(sessionID)
+	raw["session_id"] = sidBytes
+	raw["remote"] = json.RawMessage("true")
+	delete(raw, "runtime_epoch")
+	delete(raw, "cursor")
+	delete(raw, "cursor_advance")
+	delete(raw, "high_water_cursor")
+	normalized, err := json.Marshal(raw)
+	if err != nil {
+		return
+	}
+	p.host.injectPeerEvent(Event{
+		Type: eventType,
+		Raw:  json.RawMessage(normalized),
+	})
 }
 
 // bind starts or rebinds the service to the active session. A session switch
@@ -203,6 +306,7 @@ func (p *peerHost) bind(sessionID, cwd, model, permission string) {
 		PermissionMode: permission,
 		Policy:         policy,
 		Deliver:        p.deliver,
+		OnSessionEvent: p.onSessionEvent,
 	}
 	if policy.Delegate {
 		cfg.Delegate = p.delegate
