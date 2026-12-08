@@ -96,6 +96,10 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
   private peerCwd = process.cwd();
   private readonly peerHome: string;
   private peerPermission = "workspace_write";
+  private observerCallbackFn?: AgentCallbacks["observerCallback"];
+  private remoteTurnActive = false;
+  private remoteStreamedThisTurn = false;
+  private localStreamText = "";
 
   constructor(config: CetasHostConfig) {
     this.peerHome = process.env.CETAS_HOME?.trim() || config.home;
@@ -207,6 +211,7 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
     await this.loadPiPackages(config.home);
     this.peerCwd = config.cwd;
     this.peerPermission = config.permissionMode ?? "workspace_write";
+    this.observerCallbackFn = callbacks.observerCallback;
     peerExports.cetas_js_set_peer_callbacks({
       request: (json: string) => this.handlePeerRequest(json),
     });
@@ -321,6 +326,14 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
     signal?: AbortSignal,
     images?: readonly ImageAttachment[],
   ): Promise<AgentRunTurnResultWire> {
+    if (prompt.length > 0) {
+      this.peerRuntime?.broadcastSessionEvent({
+        type: "turn.accepted",
+        session_id: sessionId,
+        prompt,
+        remote: true,
+      });
+    }
     // The MoonBit export takes the signal positionally; a fresh never-aborted
     // controller keeps signal-less callers (tests, smoke) on the same path.
     return moonbit
@@ -349,16 +362,248 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
   private notePeerActivity(eventJson: string): void {
     const runtime = this.peerRuntime;
     if (!runtime) return;
-    let type: unknown;
+    let parsed: Record<string, unknown>;
     try {
-      type = (JSON.parse(eventJson) as { type?: unknown }).type;
+      const value: unknown = JSON.parse(eventJson);
+      if (!isRecord(value)) return;
+      parsed = value;
     } catch {
       return;
     }
+    const type = parsed.type;
     if (type === "turn_started") {
       void runtime.setBusy(true).catch(() => undefined);
     } else if (type === "turn_completed" || type === "turn_failed" || type === "turn_cancelled") {
       void runtime.setBusy(false).catch(() => undefined);
+    }
+    if (this.remoteTurnActive) return;
+    const sid = runtime.descriptor.session_id;
+    switch (type) {
+      case "turn_started":
+        this.localStreamText = "";
+        runtime.broadcastSessionEvent({ type: "turn.started", session_id: sid, remote: true });
+        break;
+      case "stream_chunk": {
+        const raw = typeof parsed.raw === "string" ? parsed.raw : "";
+        if (parsed.kind === "reasoning") {
+          runtime.broadcastSessionEvent({
+            type: "assistant.reasoning_delta",
+            session_id: sid,
+            delta: raw,
+            remote: true,
+          });
+        } else {
+          this.localStreamText += raw;
+          runtime.broadcastSessionEvent({
+            type: "assistant.text_delta",
+            session_id: sid,
+            delta: raw,
+            remote: true,
+          });
+        }
+        break;
+      }
+      case "tool_args_delta":
+        runtime.broadcastSessionEvent({
+          type: "tool.args_delta",
+          session_id: sid,
+          index: typeof parsed.index === "number" ? parsed.index : 0,
+          ...(typeof parsed.id === "string" ? { id: parsed.id } : {}),
+          ...(typeof parsed.name === "string" ? { name: parsed.name } : {}),
+          ...(typeof parsed.delta === "string" ? { delta: parsed.delta } : {}),
+          remote: true,
+        });
+        break;
+      case "tool_call_started":
+        runtime.broadcastSessionEvent({
+          type: "tool.started",
+          session_id: sid,
+          tool_call_id: typeof parsed.tool_call_id === "string" ? parsed.tool_call_id : "",
+          tool_name: typeof parsed.tool_name === "string" ? parsed.tool_name : "",
+          arguments: parsed.args ?? {},
+          phase: "pending",
+          remote: true,
+        });
+        break;
+      case "tool_call_completed": {
+        const isErr = parsed.is_error === true;
+        runtime.broadcastSessionEvent({
+          type: "tool.completed",
+          session_id: sid,
+          tool_call_id: typeof parsed.tool_call_id === "string" ? parsed.tool_call_id : "",
+          tool_name: typeof parsed.tool_name === "string" ? parsed.tool_name : "",
+          result: typeof parsed.result === "string" ? parsed.result : "",
+          is_error: isErr,
+          phase: isErr ? "failed" : "completed",
+          ...(isRecord(parsed.structured) ? { structured: parsed.structured } : {}),
+          remote: true,
+        });
+        break;
+      }
+      case "message_end": {
+        if (this.localStreamText.length === 0 && isRecord(parsed.message) && Array.isArray(parsed.message.content)) {
+          const texts: string[] = [];
+          for (const block of parsed.message.content) {
+            if (isRecord(block) && block.type === "text" && typeof block.text === "string") {
+              texts.push(block.text);
+            }
+          }
+          if (texts.length > 0) this.localStreamText = texts.join("\n\n");
+        }
+        break;
+      }
+      case "turn_completed": {
+        const finalText = this.localStreamText;
+        this.localStreamText = "";
+        runtime.broadcastSessionEvent({
+          type: "turn.completed",
+          session_id: sid,
+          text: finalText,
+          remote: true,
+        });
+        break;
+      }
+      case "turn_failed":
+        this.localStreamText = "";
+        runtime.broadcastSessionEvent({
+          type: "turn.failed",
+          session_id: sid,
+          message: typeof parsed.error_message === "string" ? parsed.error_message : "turn failed",
+          remote: true,
+        });
+        break;
+      case "turn_cancelled":
+        this.localStreamText = "";
+        runtime.broadcastSessionEvent({
+          type: "turn.cancelled",
+          session_id: sid,
+          remote: true,
+        });
+        break;
+      default:
+        break;
+    }
+  }
+
+  private handleRemoteSessionEvent(event: Record<string, unknown>): void {
+    const type = typeof event.type === "string" ? event.type : "";
+    switch (type) {
+      case "turn.accepted": {
+        const prompt = typeof event.prompt === "string" ? event.prompt : "";
+        if (prompt.length > 0) {
+          this.emitRemoteObserverEvent({
+            type: "custom",
+            source: "cetas.peer",
+            label: "remote_user_prompt",
+            data: { prompt },
+            remote: true,
+          });
+        }
+        break;
+      }
+      case "turn.started":
+        this.remoteStreamedThisTurn = false;
+        this.emitRemoteObserverEvent({ type: "turn_started", remote: true });
+        break;
+      case "assistant.text_delta": {
+        const delta = typeof event.delta === "string" ? event.delta : "";
+        if (delta.length > 0) {
+          this.remoteStreamedThisTurn = true;
+          this.emitRemoteObserverEvent({
+            type: "stream_chunk",
+            kind: "text",
+            raw: delta,
+            remote: true,
+          });
+        }
+        break;
+      }
+      case "assistant.reasoning_delta": {
+        const delta = typeof event.delta === "string" ? event.delta : "";
+        if (delta.length > 0) {
+          this.remoteStreamedThisTurn = true;
+          this.emitRemoteObserverEvent({
+            type: "stream_chunk",
+            kind: "reasoning",
+            raw: delta,
+            remote: true,
+          });
+        }
+        break;
+      }
+      case "tool.args_delta":
+        this.emitRemoteObserverEvent({
+          type: "tool_args_delta",
+          index: typeof event.index === "number" ? event.index : 0,
+          ...(typeof event.id === "string" ? { id: event.id } : {}),
+          ...(typeof event.name === "string" ? { name: event.name } : {}),
+          ...(typeof event.delta === "string" ? { delta: event.delta } : {}),
+          remote: true,
+        });
+        break;
+      case "tool.started":
+        this.emitRemoteObserverEvent({
+          type: "tool_call_started",
+          tool_call_id: typeof event.tool_call_id === "string" ? event.tool_call_id : "",
+          tool_name: typeof event.tool_name === "string" ? event.tool_name : "",
+          args: event.arguments ?? event.args ?? {},
+          remote: true,
+        });
+        break;
+      case "tool.completed":
+        this.emitRemoteObserverEvent({
+          type: "tool_call_completed",
+          tool_call_id: typeof event.tool_call_id === "string" ? event.tool_call_id : "",
+          result: typeof event.result === "string" ? event.result : "",
+          is_error: event.is_error === true || event.phase === "failed",
+          ...(isRecord(event.structured) ? { structured: event.structured } : {}),
+          remote: true,
+        });
+        break;
+      case "turn.completed": {
+        const text = typeof event.text === "string" ? event.text : "";
+        if (!this.remoteStreamedThisTurn && text.length > 0) {
+          this.emitRemoteObserverEvent({
+            type: "message_end",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text }],
+            },
+            remote: true,
+          });
+        }
+        this.remoteStreamedThisTurn = false;
+        this.emitRemoteObserverEvent({ type: "turn_completed", remote: true });
+        break;
+      }
+      case "turn.failed":
+        this.remoteStreamedThisTurn = false;
+        this.emitRemoteObserverEvent({
+          type: "turn_failed",
+          error_message: typeof event.message === "string" ? event.message : "remote turn failed",
+          error_kind: "remote_turn_failed",
+          remote: true,
+        });
+        break;
+      case "turn.cancelled":
+      case "turn.abort_result":
+        this.remoteStreamedThisTurn = false;
+        this.emitRemoteObserverEvent({ type: "turn_cancelled", remote: true });
+        break;
+      default:
+        break;
+    }
+  }
+
+  private emitRemoteObserverEvent(payload: Record<string, unknown>): void {
+    const cb = this.observerCallbackFn;
+    if (!cb) return;
+    const prev = this.remoteTurnActive;
+    this.remoteTurnActive = true;
+    try {
+      cb(JSON.stringify(payload));
+    } finally {
+      this.remoteTurnActive = prev;
     }
   }
 
@@ -393,6 +638,7 @@ export class MoonbitCetasAgentBridge implements CetasAgentBridge {
           delegate: delegate
             ? (message, budget) => this.runPeerDelegate(agent, peerEnvelope(message, message.from_name), budget)
             : undefined,
+          onSessionEvent: (event) => this.handleRemoteSessionEvent(event),
         });
         // A session switch that landed while this endpoint was binding owns
         // the identity; never install a stale runtime.
