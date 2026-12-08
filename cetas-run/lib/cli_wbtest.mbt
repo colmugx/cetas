@@ -204,3 +204,21 @@ test "cli --session followed directly by the task text stays rejected" {
   // failing now that '--' is refused as a value.
   assert_true(parse_run_cli(["--session", "--", "ship it"]) is Err(_))
 }
+
+///|
+test "cli -p and --prompt set the task and reject conflicts with --" {
+  let short_cli = match parse_run_cli(["-p", "audit auth"]) {
+    Ok(cli) => cli
+    Err(message) => fail("-p must parse: \{message}")
+  }
+  assert_eq(short_cli.task, "audit auth")
+  let long_cli = match parse_run_cli(["--yolo", "--prompt", "ship it"]) {
+    Ok(cli) => cli
+    Err(message) => fail("--prompt must parse: \{message}")
+  }
+  assert_true(long_cli.yolo)
+  assert_eq(long_cli.task, "ship it")
+  assert_true(parse_run_cli(["-p"]) is Err(_))
+  assert_true(parse_run_cli(["--prompt", "--", "task"]) is Err(_))
+  assert_true(parse_run_cli(["-p", "one", "--", "two"]) is Err(_))
+}

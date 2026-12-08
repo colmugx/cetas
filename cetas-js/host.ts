@@ -7,7 +7,7 @@
  * into an interactive coding-agent surface.
  *
  * Usage:
- *   bun host.ts
+ *   bun host.ts [flags] [prompt...]
  */
 
 import { ProcessTerminal } from "@earendil-works/pi-tui";
@@ -15,6 +15,13 @@ import { resolveLocale, setLocale } from "./src/i18n/index.ts";
 import { TuiAltScreen } from "@earendil-works/pi-tui";
 
 import { buildCetasHostConfig, CetasApplication, type CetasHostConfig } from "./src/app/index.ts";
+import {
+  CETAS_JS_USAGE,
+  dispatchInitialCetasJsLaunch,
+  parseCetasJsCli,
+  type InitialLaunchTarget,
+  type ParsedCetasJsCli,
+} from "./src/app/host-config.ts";
 import { bootstrapSettings } from "./src/app/settings-bootstrap.ts";
 import { runUpdateCheck, updateNoticeMessage } from "./src/app/update-check.ts";
 import { cetasVersion, detectChannel, detectPackageManager } from "./src/app/version.ts";
@@ -36,15 +43,27 @@ const onUnhandledFault = installHostFaultHandler((outputBroken) => {
 });
 
 async function main(): Promise<void> {
-  setLocale(resolveLocale());
   const versionInfo = {
     version: cetasVersion(),
     channel: detectChannel(),
     manager: detectPackageManager(),
   };
-  if (process.argv.includes("--version")) {
-    console.log(`cetas-js ${versionInfo.version} (${versionInfo.channel})`);
-    return;
+  let cli: ParsedCetasJsCli;
+  try {
+    cli = parseCetasJsCli(process.argv.slice(2));
+    if (cli.kind === "version") {
+      console.log(`cetas-js ${versionInfo.version} (${versionInfo.channel})`);
+      return;
+    }
+    if (cli.kind === "help") {
+      console.log(CETAS_JS_USAGE);
+      return;
+    }
+    setLocale(resolveLocale());
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`cetas-js: ${message}\n\n${CETAS_JS_USAGE}`);
+    process.exit(2);
   }
   // Distribution label for the agent-facing version line: the release
   // channel calls itself a binary; npm/dev keep their own names.
@@ -136,7 +155,8 @@ async function main(): Promise<void> {
   stopSurface = (outputBroken) => shell.stopForHostFault(outputBroken);
   process.on("SIGINT", () => shell.requestShutdown(0));
   process.on("SIGTERM", () => shell.requestShutdown(0));
-  await shell.start();
+  const snapshot = await shell.start();
+  dispatchInitialCetasJsLaunch(shell as unknown as InitialLaunchTarget, cli, snapshot);
   // Fire-and-forget, channel-scoped, at most once per 24h; a hit surfaces as
   // a muted transcript notice. Never awaited so startup latency is zero.
   if (versionInfo.channel !== "dev") {

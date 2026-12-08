@@ -3,7 +3,7 @@
 package bridge
 
 /*
-#cgo darwin LDFLAGS: -L${SRCDIR}/lib -lcetas_moon -framework CoreFoundation -framework IOKit
+#cgo darwin LDFLAGS: -L${SRCDIR}/lib -lcetas_moon -framework CoreFoundation -framework Security -framework IOKit
 #cgo linux LDFLAGS: -L${SRCDIR}/lib -lcetas_moon -lpthread -lm -ldl
 #include <stdint.h>
 #include <stdlib.h>

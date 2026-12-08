@@ -219,6 +219,7 @@ pub fn cetas_js_runtime_create_agent(
                 home=runtime.config.home,
                 group~,
                 initial_slot_id=model.manager_control().active_selection().model_id,
+                credential_store=Some(cred_store),
               ) {
               exts.push(ext)
             }
@@ -463,6 +464,10 @@ pub fn cetas_js_runtime_create_agent(
             // cetas-bun reports presence to herdr when running inside a pane.
             // Env-gated — absent env → absent ext.
             match @herdr.HerdrReporter::detect() {
+              Some(reporter) => exts.push(reporter as &@posoco.Extension)
+              None => ()
+            }
+            match @rex.RexReporter::detect(emit_osc7501=false) {
               Some(reporter) => exts.push(reporter as &@posoco.Extension)
               None => ()
             }

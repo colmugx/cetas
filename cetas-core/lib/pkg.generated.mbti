@@ -188,13 +188,13 @@ pub fn parse_settings_json(String, manifest_id~ : String) -> @json.Json raise @e
 
 pub fn peer_request_of(@port.ToolCallContext) -> @json.Json
 
-pub async fn provider_config_source(&@posoco-ext-workspace.WorkspaceFs, home~ : String, provider_id~ : String, label? : String) -> @posoco-kit-provider.ProviderConfigSource? raise @error.CompositionError
+pub async fn provider_config_source(&@posoco-ext-workspace.WorkspaceFs, home~ : String, provider_id~ : String, label? : String, credential_store? : &@ext-oauth.ProviderCredentialStore?) -> @posoco-kit-provider.ProviderConfigSource? raise @error.CompositionError
 
 pub fn provider_factories(@devkit.ExtContext) -> Array[&@posoco-kit-provider.ProviderFactory]
 
 pub fn provider_setup_json(Array[@posoco-kit-provider.ProviderModelCatalog], settings? : Map[String, @json.Json], issues? : Array[CatalogBuildIssue], active_model_id? : String?) -> String
 
-pub async fn provider_tool_extensions(&@posoco-ext-workspace.WorkspaceFs, home~ : String, label? : String, group~ : @async.TaskGroup, initial_slot_id~ : String) -> Array[&@port.Extension] noraise
+pub async fn provider_tool_extensions(&@posoco-ext-workspace.WorkspaceFs, home~ : String, label? : String, group~ : @async.TaskGroup, initial_slot_id~ : String, credential_store? : &@ext-oauth.ProviderCredentialStore?) -> Array[&@port.Extension] noraise
 
 pub fn publish_manager_status(@events.Events?, segment~ : String, priority~ : Int32, value~ : String) -> Unit
 

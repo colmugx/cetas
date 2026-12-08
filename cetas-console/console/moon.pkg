@@ -18,6 +18,7 @@ import {
   "colmugx/posoco-ext-statusbar" @statusbar,
   "colmugx/posoco-ext-stats" @stats,
   "posoco/ext-herdr" @herdr,
+  "colmugx/posoco-ext-rex" @rex,
   "colmugx/posoco-ext-mcp" @mcp,
   "colmugx/posoco-ext-peer" @peer,
   "colmugx/cetas-core/mcp_host",

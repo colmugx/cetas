@@ -248,7 +248,11 @@ func (m *model) command(value string) tea.Cmd {
 	case "/credentials":
 		// Storage backends are `file` or `keychain`; anything else is rejected
 		// by the shared command, so no local validation table is duplicated.
-		args := map[string]any{}
+		m.nextCommandRequest++
+		id := fmt.Sprintf("command-%d", m.nextCommandRequest)
+		m.commandRequestInFlight = id
+		m.status = "running /credentials"
+		args := map[string]any{"request_id": id}
 		if len(parts) > 1 {
 			args["backend"] = parts[1]
 		}

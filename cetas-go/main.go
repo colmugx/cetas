@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -25,14 +26,115 @@ var version = "0.14.0"
 const usage = `Cetas agent
 
 Usage:
-  cetas                 start the terminal UI
-  cetas tui             same, spelled out
-  cetas acp [args...]   replace this process with cetas-acp
-  cetas run [args...]   replace this process with cetas-run
-  cetas --version       print the version
-  cetas --help          this help
+  cetas [flags] [prompt...]       start the terminal UI (optionally with an initial prompt)
+  cetas tui [flags] [prompt...]   same, spelled out
+  cetas -p "<prompt>"             start the terminal UI and submit <prompt> on startup
+  cetas -s <id> [prompt...]       resume session <id> in the terminal UI
+  cetas acp [args...]             replace this process with cetas-acp
+  cetas run [args...]             replace this process with cetas-run
+  cetas --version                 print the version
+  cetas --help                    this help
+
+Flags (TUI mode):
+  -p, --prompt <text>             initial message to submit automatically once ready
+  -s, --session <id>              session ID to resume on startup
 
 Inside the UI: /help`
+
+type cliAction int
+
+const (
+	actionTUI cliAction = iota
+	actionVersion
+	actionHelp
+	actionSubcommand
+)
+
+type parsedCLI struct {
+	action     cliAction
+	subcommand string
+	subArgs    []string
+	tuiOpts    tui.LaunchOptions
+}
+
+func parseCLI(args []string) (parsedCLI, error) {
+	for len(args) > 0 && args[0] == "tui" {
+		args = args[1:]
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "--version", "-version", "-v":
+			return parsedCLI{action: actionVersion}, nil
+		case "--help", "-h", "-help", "help":
+			return parsedCLI{action: actionHelp}, nil
+		case "acp", "run":
+			return parsedCLI{
+				action:     actionSubcommand,
+				subcommand: args[0],
+				subArgs:    args[1:],
+			}, nil
+		}
+	}
+	var promptFlag string
+	var hasPromptFlag bool
+	var sessionID string
+	var positional []string
+	afterDoubleDash := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if afterDoubleDash {
+			positional = append(positional, arg)
+			continue
+		}
+		switch {
+		case arg == "--":
+			afterDoubleDash = true
+		case arg == "--version" || arg == "-version" || arg == "-v":
+			return parsedCLI{action: actionVersion}, nil
+		case arg == "--help" || arg == "-h" || arg == "-help":
+			return parsedCLI{action: actionHelp}, nil
+		case arg == "-p" || arg == "--prompt":
+			if i+1 >= len(args) || args[i+1] == "--" {
+				return parsedCLI{}, fmt.Errorf("%s requires a value (<prompt>)", arg)
+			}
+			i++
+			promptFlag = args[i]
+			hasPromptFlag = true
+		case strings.HasPrefix(arg, "--prompt="):
+			promptFlag = strings.TrimPrefix(arg, "--prompt=")
+			hasPromptFlag = true
+		case arg == "-s" || arg == "--session":
+			if i+1 >= len(args) || args[i+1] == "--" {
+				return parsedCLI{}, fmt.Errorf("%s requires a value (<session id>)", arg)
+			}
+			i++
+			sessionID = args[i]
+		case strings.HasPrefix(arg, "--session="):
+			sessionID = strings.TrimPrefix(arg, "--session=")
+		case strings.HasPrefix(arg, "-"):
+			return parsedCLI{}, fmt.Errorf("unknown flag %q", arg)
+		default:
+			positional = append(positional, arg)
+		}
+	}
+
+	positionalPrompt := strings.TrimSpace(strings.Join(positional, " "))
+	if hasPromptFlag && positionalPrompt != "" {
+		return parsedCLI{}, fmt.Errorf("--prompt (-p) and positional prompt arguments cannot be combined")
+	}
+	prompt := positionalPrompt
+	if hasPromptFlag {
+		prompt = strings.TrimSpace(promptFlag)
+	}
+	return parsedCLI{
+		action: actionTUI,
+		tuiOpts: tui.LaunchOptions{
+			InitialPrompt:  prompt,
+			InitialSession: strings.TrimSpace(sessionID),
+		},
+	}, nil
+}
 
 func main() {
 	// Soft Go-side ceiling: the GC paces harder as the heap approaches it
@@ -41,8 +143,6 @@ func main() {
 	// boot and tens of MiB under load; 64 MiB leaves full transcript headroom
 	// while bounding the growth the default GOGC pacing would allow.
 	debug.SetMemoryLimit(64 << 20)
-	// `cetas tui` is the spelled-out form of the default; strip it so the flags
-	// below keep working (`cetas tui --version`).
 	args := os.Args[1:]
 	home, homeErr := os.UserHomeDir()
 	if homeErr != nil {
@@ -55,27 +155,24 @@ func main() {
 		os.Exit(2)
 	}
 	i18n.Set(locale)
-	args = rest
-	for len(args) > 0 && args[0] == "tui" {
-		args = args[1:]
+	parsed, err := parseCLI(rest)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cetas: %v\n\n%s\n", err, usage)
+		os.Exit(2)
 	}
-	if len(args) > 0 {
-		switch args[0] {
-		case "--version", "-version", "-v":
-			fmt.Println("cetas " + version)
-			return
-		case "--help", "-h", "-help", "help":
-			fmt.Println(usage)
-			return
-		case "acp", "run":
-			launch(args[0], args[1:])
-			return
-		default:
-			fmt.Fprintf(os.Stderr, "cetas: unknown command %q\n\n%s\n", args[0], usage)
-			os.Exit(2)
-		}
+	switch parsed.action {
+	case actionVersion:
+		fmt.Println("cetas " + version)
+		return
+	case actionHelp:
+		fmt.Println(usage)
+		return
+	case actionSubcommand:
+		launch(parsed.subcommand, parsed.subArgs)
+		return
+	case actionTUI:
+		runTUI(parsed.tuiOpts)
 	}
-	runTUI()
 }
 
 // launch replaces this process with a sibling mode binary. The two modes own
@@ -114,7 +211,7 @@ func resolveSibling(name string) (string, error) {
 	return exec.LookPath(binary)
 }
 
-func runTUI() {
+func runTUI(opts tui.LaunchOptions) {
 	lifetime, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var active atomic.Pointer[harness.Host]
@@ -150,7 +247,7 @@ func runTUI() {
 	env := os.Environ()
 	profile := startupColorProfile(colorprofile.Detect(os.Stdout, env), env)
 	startProfileEndpoint()
-	final, err := tea.NewProgram(tui.New(startup, version), tea.WithFPS(60), tea.WithColorProfile(profile), tea.WithFilter(startupInputFilter(profile, env))).Run()
+	final, err := tea.NewProgram(tui.NewWithOptions(startup, version, opts), tea.WithFPS(60), tea.WithColorProfile(profile), tea.WithFilter(startupInputFilter(profile, env))).Run()
 	if presentation, ok := final.(interface{ Close() }); ok {
 		presentation.Close()
 	}

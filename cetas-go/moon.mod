@@ -31,6 +31,7 @@ import {
   "posoco/ext-oauth@0.1.0",
   "colmugx/cetas-ext-forme@0.2.0",
   "posoco/ext-herdr@0.1.0",
+  "colmugx/posoco-ext-rex@0.1.0",
   "colmugx/posoco-ext-read@0.2.0",
   "colmugx/posoco-ext-write@0.2.0",
   "colmugx/posoco-ext-edit@0.2.0",
