@@ -18,6 +18,14 @@
 /// The factory list is the single source of truth for which providers a host
 /// can compose; setup discovery, `/model`, `/login`, and catalog refresh all
 /// reuse it so they cannot diverge.
+
+///|
+/// Public GitHub OAuth App client ID for the GitHub Copilot subscription
+/// provider. Placeholder until the Posoco/Cetas registered OAuth App ID is
+/// supplied.
+pub const COPILOT_OAUTH_CLIENT_ID : String = ""
+
+///|
 pub fn provider_factories(
   ctx : @devkit.ExtContext,
 ) -> Array[&@llm.ProviderFactory] {
@@ -26,6 +34,7 @@ pub fn provider_factories(
   let openai = @openai.OpenAIProvider()
   let opencode_zen = @opencode_zen.OpenCodeZenProvider(ctx~)
   let opencode_go = @opencode_go.OpenCodeGoProvider(ctx~)
+  let copilot = @copilot.CopilotProvider(COPILOT_OAUTH_CLIENT_ID, ctx~)
   let zai = @zai.ZaiProvider(ctx~)
   let zai_coding_plan = @zai_coding_plan.ZaiCodingPlanProvider(ctx~)
   let openrouter = @openrouter.OpenRouterProvider(ctx~)
@@ -36,6 +45,7 @@ pub fn provider_factories(
     openai as &@llm.ProviderFactory,
     opencode_zen as &@llm.ProviderFactory,
     opencode_go as &@llm.ProviderFactory,
+    copilot as &@llm.ProviderFactory,
     zai as &@llm.ProviderFactory,
     zai_coding_plan as &@llm.ProviderFactory,
     openrouter as &@llm.ProviderFactory,
@@ -163,10 +173,12 @@ pub fn oauth_factories(
   let kimi = @kimi.KimiProvider(ctx~, device_id~)
   let openai = @openai.OpenAIProvider()
   let opencode_go = @opencode_go.OpenCodeGoProvider(ctx~)
+  let copilot = @copilot.CopilotProvider(COPILOT_OAUTH_CLIENT_ID, ctx~)
   [
     kimi as &@llm.OAuthFactory,
     openai as &@llm.OAuthFactory,
     opencode_go as &@llm.OAuthFactory,
+    copilot as &@llm.OAuthFactory,
   ]
 }
 
@@ -184,6 +196,7 @@ pub fn refreshable_factories(
   let openai = @openai.OpenAIProvider()
   let opencode_zen = @opencode_zen.OpenCodeZenProvider(ctx~)
   let opencode_go = @opencode_go.OpenCodeGoProvider(ctx~)
+  let copilot = @copilot.CopilotProvider(COPILOT_OAUTH_CLIENT_ID, ctx~)
   let zai = @zai.ZaiProvider(ctx~)
   let zai_coding_plan = @zai_coding_plan.ZaiCodingPlanProvider(ctx~)
   let openrouter = @openrouter.OpenRouterProvider(ctx~)
@@ -193,6 +206,7 @@ pub fn refreshable_factories(
     openai as &@llm.RefreshableProviderFactory,
     opencode_zen as &@llm.RefreshableProviderFactory,
     opencode_go as &@llm.RefreshableProviderFactory,
+    copilot as &@llm.RefreshableProviderFactory,
     zai as &@llm.RefreshableProviderFactory,
     zai_coding_plan as &@llm.RefreshableProviderFactory,
     openrouter as &@llm.RefreshableProviderFactory,
