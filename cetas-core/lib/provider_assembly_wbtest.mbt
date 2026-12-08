@@ -112,3 +112,20 @@ test "parse_refresh_provider_ids validates id shape" {
     Some(_) => fail("empty selector means all providers (None)")
   }
 }
+
+///|
+test "github-copilot is registered as OAuth-only refreshable provider" {
+  let ctx = @devkit.ExtContext::default()
+  assert_true(
+    provider_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
+  )
+  assert_true(
+    oauth_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
+  )
+  assert_true(
+    refreshable_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
+  )
+  assert_false(
+    api_key_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
+  )
+}

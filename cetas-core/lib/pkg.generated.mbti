@@ -32,6 +32,8 @@ import {
 }
 
 // Values
+pub const COPILOT_OAUTH_CLIENT_ID : String = ""
+
 pub const MAGPIE_PICKER_PROVIDER : String = "magpie"
 
 pub const MAGPIE_PROVIDER_ID : String = "magpie"

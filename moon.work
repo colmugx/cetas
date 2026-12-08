@@ -41,6 +41,7 @@ members = [
   "./extension/posoco-ext-nowledge-mem",
   "./extension/posoco-ext-oauth",
   "./extension/posoco-ext-obsidian",
+  "./extension/posoco-ext-copilot",
   "./extension/posoco-ext-custom",
   "./extension/posoco-ext-openai",
   "./extension/posoco-ext-opencode-zen",

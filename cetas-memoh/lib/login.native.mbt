@@ -50,6 +50,7 @@ fn memoh_oauth_factories(
     @kimi.KimiProvider(ctx~, device_id~),
     @openai.OpenAIProvider(),
     @opencode_go.OpenCodeGoProvider(ctx~),
+    @copilot.CopilotProvider(@cetas_core.COPILOT_OAUTH_CLIENT_ID, ctx~),
   ]
 }
 

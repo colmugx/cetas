@@ -34,6 +34,10 @@ fn memoh_builtin_provider_factories(
   let openai = @openai.OpenAIProvider()
   let opencode = @opencode_zen.OpenCodeZenProvider(ctx~)
   let opencode_go = @opencode_go.OpenCodeGoProvider(ctx~)
+  let copilot = @copilot.CopilotProvider(
+    @cetas_core.COPILOT_OAUTH_CLIENT_ID,
+    ctx~,
+  )
   let openrouter = @openrouter.OpenRouterProvider(ctx~)
   let zai = @zai.ZaiProvider(ctx~)
   let zai_coding_plan = @zai_coding_plan.ZaiCodingPlanProvider(ctx~)
@@ -43,6 +47,7 @@ fn memoh_builtin_provider_factories(
     (openai, openai),
     (opencode, opencode),
     (opencode_go, opencode_go),
+    (copilot, copilot),
     (openrouter, openrouter),
     (zai, zai),
     (zai_coding_plan, zai_coding_plan),

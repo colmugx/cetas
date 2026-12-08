@@ -9,6 +9,7 @@ test "Memoh login candidates use only registered provider capabilities" {
   // The Go subscription plane is a separate gateway from Zen: a Zen key is
   // refused by the Go usage endpoint, so it must offer its own credentials.
   assert_true(ids.contains("opencode-go"))
+  assert_true(ids.contains("github-copilot"))
   for option in choices {
     assert_true(
       option.methods.contains("api_key") || option.methods.contains("oauth"),
@@ -18,6 +19,10 @@ test "Memoh login candidates use only registered provider capabilities" {
       option.id == "opencode-go" {
       assert_true(option.methods.contains("oauth"))
       assert_true(option.methods.contains("api_key"))
+    }
+    if option.id == "github-copilot" {
+      assert_true(option.methods.contains("oauth"))
+      assert_false(option.methods.contains("api_key"))
     }
   }
   let custom = memoh_login_candidates(
