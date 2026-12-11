@@ -243,7 +243,11 @@ pub fn ModelManagerFace::manager_port(
 ) -> &@posoco.ModelPort {
   match self {
     Providers(router) => router as &@posoco.ModelPort
-    Magpie(binding) => binding.runtime.model_port() as &@posoco.ModelPort
+    Magpie(binding) =>
+      @llm.transient_retry_port(
+        inner=binding.runtime.model_port() as &@posoco.ModelPort,
+        policy=@llm.TransientRetryPolicy::default(),
+      )
   }
 }
 

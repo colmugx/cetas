@@ -91,7 +91,8 @@ func (m *model) submitEditor() tea.Cmd {
 		m.refreshTranscript()
 		return nil
 	}
-	m.running = true
+	m.turnFSM.OnSubmit()
+	m.syncTurnFlags()
 	m.refreshTranscript()
 	args := map[string]any{"prompt": value, "session_id": m.session}
 	if len(attachments) > 0 {
@@ -522,7 +523,8 @@ func (m *model) applyEvent(e wire.Event) {
 		}
 		m.welcomeHidden = true
 		m.fragments = nil
-		m.running = true
+		m.turnFSM.OnTurnStarted()
+		m.syncTurnFlags()
 		m.status = i18n.T("status.working_lower")
 	case "assistant.text_delta":
 		delta := frame.Delta
@@ -561,10 +563,9 @@ func (m *model) applyEvent(e wire.Event) {
 
 		m.streaming = ""
 		m.reasoning = ""
-		m.running = false
-		m.aborting = false
+		m.turnFSM.OnTurnCompleted("Finished")
+		m.syncTurnFlags()
 		m.status = i18n.T("status.ready_lower")
-		m.turnOutcome, m.turnOutcomeDetail = turnDone, "Finished"
 		m.requestNotice(i18n.T("status.turn_completed_notice"))
 	case "turn.failed":
 		m.flushAssistant()
@@ -581,17 +582,12 @@ func (m *model) applyEvent(e wire.Event) {
 		m.blocks[at] = transcriptui.Block{Kind: "error", Text: message}
 		m.streaming = ""
 		m.reasoning = ""
-		m.running = false
-		m.aborting = false
+		m.turnFSM.OnTurnFailed(ui.SanitizeSGR(frame.Message))
+		m.syncTurnFlags()
 		// Restore queued follow-ups into the composer instead of dropping
 		// user input silently when a turn fails.
 		m.restoreFollowupsToComposer()
 		m.status = "failed"
-		m.turnOutcome = turnFailed
-		m.turnOutcomeDetail = ui.SanitizeSGR(frame.Message)
-		if m.turnOutcomeDetail == "" {
-			m.turnOutcomeDetail = "Turn failed"
-		}
 		m.requestNotice(i18n.T("status.turn_failed_notice"))
 	case "turn.abort_result", "turn.cancelled":
 		// Two planes carry the owner-cancel terminal — the native
@@ -603,13 +599,12 @@ func (m *model) applyEvent(e wire.Event) {
 		m.flushAssistant()
 		m.streaming = ""
 		m.reasoning = ""
-		m.running = false
-		m.aborting = false
+		m.turnFSM.OnTurnCancelled()
+		m.syncTurnFlags()
 		// Restore queued follow-ups into the composer instead of dropping
 		// user input silently when a turn is cancelled.
 		m.restoreFollowupsToComposer()
 		m.status = i18n.T("status.ready_lower")
-		m.turnOutcome, m.turnOutcomeDetail = "", ""
 		m.protocolNotice("turn cancelled")
 	case "session.redirect":
 		if frame.From == m.session && frame.To != "" {
@@ -633,7 +628,8 @@ func (m *model) applyEvent(e wire.Event) {
 			m.toolIndex = nil
 			m.streaming = ""
 			m.reasoning = ""
-			m.running = false
+			m.turnFSM.OnSessionReset()
+			m.syncTurnFlags()
 			m.followups = nil
 			m.requestTitle()
 		}
@@ -672,7 +668,8 @@ func (m *model) applyEvent(e wire.Event) {
 		m.toolIndex = nil
 		m.streaming = ""
 		m.reasoning = ""
-		m.running = false
+		m.turnFSM.OnSessionReset()
+		m.syncTurnFlags()
 		m.followups = nil
 		if len(data.Snapshot) > 0 {
 			m.snapshotSurface(data.Snapshot)
@@ -691,10 +688,12 @@ func (m *model) applyEvent(e wire.Event) {
 			m.err = "switch_session failed"
 		}
 	case "session.snapshot":
-		m.running = frame.Busy
-		// The runtime's busy flag is authoritative: a snapshot settles the abort
-		// posture either way.
-		m.aborting = m.aborting && frame.Busy
+		wasBusy := m.running || m.turnFSM.IsBusy()
+		m.turnFSM.OnSessionSnapshot(frame.Busy)
+		m.syncTurnFlags()
+		if wasBusy && !frame.Busy {
+			m.status = i18n.T("status.ready_lower")
+		}
 	case "ui.request":
 		if frame.RequestID == "" {
 			m.err = "ui.request missing request_id"
