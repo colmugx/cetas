@@ -123,13 +123,12 @@ async test "background discovery updates live and subsequent Memoh sessions" {
     let updates : Array[Array[@acp.SessionConfigOption]] = []
     let base = gate_context()
     let context = @acp.agent_context(
-      request_broker=_ => Err(AgentContextBrokerFailure(method_name="unused")),
+      request_broker=_ => raise AgentContextBrokerFailure(method_name="unused"),
       notification_broker=fn(notification) {
         if notification is @acp.ClientNotification::SessionUpdate(params) &&
           params.update is @acp.SessionUpdate::ConfigOptionUpdate(update) {
           updates.push(update.config_options)
         }
-        Ok(())
       },
       client_info=base.client_info,
     )

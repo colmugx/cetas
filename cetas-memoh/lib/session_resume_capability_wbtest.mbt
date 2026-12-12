@@ -59,35 +59,30 @@ async fn resume_test_resume(
 /// marker, and the marker exists only because a handler was wired. This pins
 /// that contract: wiring the handler is the whole feature.
 test "wiring resume advertises the capability Memoh gates on" {
-  match
-    @acp.agent_spec(
-      info={
-        name: "cetas-memoh",
-        title: Value("Cetas for Memoh"),
-        version: "0.0.0",
-        meta: Omitted,
-      },
-      sessions=@acp.agent_session_service(
-        new_session=resume_test_new,
-        resume_session=resume_test_resume,
-        prompt=resume_test_prompt,
-        cancel=resume_test_cancel,
-        close=resume_test_close,
-        set_config_option=resume_test_set_config_option,
-      ),
-      support=@acp.agent_support(prompt_image=true),
-    ) {
-    Ok(spec) => {
-      let endpoint = @acp.agent_endpoint_from_spec(spec)
-      match endpoint.capabilities().session_capabilities {
-        Value(session) =>
-          match session.resume_capability {
-            Value(_) => ()
-            Omitted | Null => fail("resume marker missing from initialize")
-          }
-        Omitted | Null => fail("session capabilities missing from initialize")
+  let spec = @acp.agent_spec(
+    info={
+      name: "cetas-memoh",
+      title: Value("Cetas for Memoh"),
+      version: "0.0.0",
+      meta: Omitted,
+    },
+    sessions=@acp.agent_session_service(
+      new_session=resume_test_new,
+      resume_session=resume_test_resume,
+      prompt=resume_test_prompt,
+      cancel=resume_test_cancel,
+      close=resume_test_close,
+      set_config_option=resume_test_set_config_option,
+    ),
+    support=@acp.agent_support(prompt_image=true),
+  )
+  let endpoint = @acp.agent_endpoint_from_spec(spec)
+  match endpoint.capabilities().session_capabilities {
+    Value(session) =>
+      match session.resume_capability {
+        Value(_) => ()
+        Omitted | Null => fail("resume marker missing from initialize")
       }
-    }
-    Err(_) => fail("agent spec rejected")
+    Omitted | Null => fail("session capabilities missing from initialize")
   }
 }

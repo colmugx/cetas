@@ -132,8 +132,8 @@ fn gate_host(
 /// An ACP context that identifies as Memoh, which every handler requires.
 fn gate_context() -> @acp.AgentContext {
   @acp.agent_context(
-    request_broker=_ => Err(AgentContextBrokerFailure(method_name="unused")),
-    notification_broker=_ => Ok(()),
+    request_broker=_ => raise AgentContextBrokerFailure(method_name="unused"),
+    notification_broker=_ => (),
     client_info=fn() {
       Value({
         name: "memoh",

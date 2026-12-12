@@ -558,27 +558,33 @@ async fn MemohHost::build_session(
 pub fn MemohHost::agent_spec(
   self : MemohHost,
 ) -> Result[@acp.AgentSpec, @acp.AgentCompositionError] {
-  @acp.agent_spec(
-    info={
-      name: "cetas-memoh",
-      title: Value("Cetas for Memoh"),
-      version: self.version,
-      meta: Omitted,
-    },
-    sessions=@acp.agent_session_service(
-      new_session=(context, params) => self.handle_new_session(context, params),
-      resume_session=(context, params) => {
-        self.handle_resume_session(context, params)
+  Ok(
+    @acp.agent_spec(
+      info={
+        name: "cetas-memoh",
+        title: Value("Cetas for Memoh"),
+        version: self.version,
+        meta: Omitted,
       },
-      prompt=(context, params) => self.handle_prompt(context, params),
-      cancel=(context, params) => self.handle_cancel(context, params),
-      close=(context, params) => self.handle_close(context, params),
-      set_config_option=(context, params) => {
-        self.handle_set_config_option(context, params)
-      },
+      sessions=@acp.agent_session_service(
+        new_session=(context, params) => {
+          self.handle_new_session(context, params)
+        },
+        resume_session=(context, params) => {
+          self.handle_resume_session(context, params)
+        },
+        prompt=(context, params) => self.handle_prompt(context, params),
+        cancel=(context, params) => self.handle_cancel(context, params),
+        close=(context, params) => self.handle_close(context, params),
+        set_config_option=(context, params) => {
+          self.handle_set_config_option(context, params)
+        },
+      ),
+      support=@memoh.memoh_agent_support(),
     ),
-    support=@memoh.memoh_agent_support(),
-  )
+  ) catch {
+    error => Err(error)
+  }
 }
 
 ///|
