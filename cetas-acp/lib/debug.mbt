@@ -419,7 +419,9 @@ fn CetasAcpHost::debug_tap_context(
   @acp.agent_context(
     request_broker=context.request_broker,
     client_info=context.client_info,
-    notification_broker=async fn(notification) {
+    notification_broker=async fn(
+      notification,
+    ) -> Unit raise @acp.AgentContextError {
       match notification {
         SessionUpdate(params) => {
           let payload : Json = @acp.session_update_params_to_json(params) catch {

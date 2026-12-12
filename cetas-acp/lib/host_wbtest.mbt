@@ -59,40 +59,37 @@ fn fake_acp_context(
       match request {
         SessionRequestPermission(ask) => {
           client.asked.push(ask)
-          Ok(AgentReplyRequestPermission(client.reply))
+          AgentReplyRequestPermission(client.reply)
         }
         FsReadTextFile(params) => {
           client.fs_reads.push(params)
           if client.fs_enabled {
             match client.files.get(params.path) {
               Some(content) =>
-                Ok(AgentReplyFsReadTextFile({ content, meta: Omitted, }))
+                AgentReplyFsReadTextFile({ content, meta: Omitted, })
               None =>
-                Err(AgentContextBrokerFailure(method_name="fs/read_text_file"))
+                raise AgentContextBrokerFailure(method_name="fs/read_text_file")
             }
           } else {
-            Err(AgentContextBrokerFailure(method_name="fs/read_text_file"))
+            raise AgentContextBrokerFailure(method_name="fs/read_text_file")
           }
         }
         FsWriteTextFile(params) => {
           client.fs_writes.push(params)
           if client.fs_enabled {
             client.files[params.path] = params.content
-            Ok(AgentReplyFsWriteTextFile({ meta: Omitted, }))
+            AgentReplyFsWriteTextFile({ meta: Omitted, })
           } else {
-            Err(AgentContextBrokerFailure(method_name="fs/write_text_file"))
+            raise AgentContextBrokerFailure(method_name="fs/write_text_file")
           }
         }
-        _ => Err(AgentContextBrokerFailure(method_name="unused-request"))
+        _ => raise AgentContextBrokerFailure(method_name="unused-request")
       }
     },
     notification_broker=notification => {
       match notification {
-        SessionUpdate(params) => {
-          client.sent.push(params)
-          Ok(())
-        }
-        _ => Ok(())
+        SessionUpdate(params) => client.sent.push(params)
+        _ => ()
       }
     },
     client_info~,
@@ -1287,9 +1284,11 @@ async test "plan review transport failure keeps planning" {
   bridge.attach(
     context=@acp.agent_context(
       request_broker=_request => {
-        Err(AgentContextBrokerFailure(method_name="session/request_permission"))
+        raise AgentContextBrokerFailure(
+          method_name="session/request_permission",
+        )
       },
-      notification_broker=_notification => Ok(()),
+      notification_broker=_notification => (),
     ),
     session_id="s-plan-fail",
   )

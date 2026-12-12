@@ -353,28 +353,34 @@ impl @plan.PlanReviewSource for AcpPlanReview with fn review(
 pub fn CetasAcpHost::agent_spec(
   self : CetasAcpHost,
 ) -> Result[@acp.AgentSpec, @acp.AgentCompositionError] {
-  @acp.agent_spec(
-    info={
-      name: "cetas",
-      title: Value("Cetas"),
-      version: self.version,
-      meta: Omitted,
-    },
-    sessions=@acp.agent_session_service(
-      new_session=(context, params) => self.handle_new_session(context, params),
-      prompt=(context, params) => self.handle_prompt(context, params),
-      cancel=(context, params) => self.handle_cancel(context, params),
-      close=(context, params) => self.handle_close(context, params),
-      resume_session=(context, params) => {
-        self.handle_resume_session(context, params)
+  Ok(
+    @acp.agent_spec(
+      info={
+        name: "cetas",
+        title: Value("Cetas"),
+        version: self.version,
+        meta: Omitted,
       },
-      set_config_option=(context, params) => {
-        self.handle_set_config_option(context, params)
-      },
-      set_mode=(context, params) => self.handle_set_mode(context, params),
+      sessions=@acp.agent_session_service(
+        new_session=(context, params) => {
+          self.handle_new_session(context, params)
+        },
+        prompt=(context, params) => self.handle_prompt(context, params),
+        cancel=(context, params) => self.handle_cancel(context, params),
+        close=(context, params) => self.handle_close(context, params),
+        resume_session=(context, params) => {
+          self.handle_resume_session(context, params)
+        },
+        set_config_option=(context, params) => {
+          self.handle_set_config_option(context, params)
+        },
+        set_mode=(context, params) => self.handle_set_mode(context, params),
+      ),
+      support=@acp.agent_support(prompt_image=true, mcp_http=true),
     ),
-    support=@acp.agent_support(prompt_image=true, mcp_http=true),
-  )
+  ) catch {
+    error => Err(error)
+  }
 }
 
 ///|
