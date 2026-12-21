@@ -253,7 +253,7 @@ fn CetasPtcMode::mode_guidance(self : CetasPtcMode) -> String {
     PtcDirect =>
       "PTC is off. run_code is not available. Use the declared native tools."
     PtcHybrid =>
-      "PTC is hybrid. Native tools and run_code are available. Use run_code only for predictable batches whose intermediate results can stay out of context."
+      "PTC Hybrid is active: both native tools and run_code are available. Proactively prefer run_code for batch work — looping over multiple files/items, chaining 3+ predictable reads/searches/edits/checks, bulk refactors/audits, or filtering and aggregating large outputs locally in one staged script (ctx.stage) — instead of burning serial tool turns. Keep direct native tools for single targeted calls, uncertain exploratory steps, or image reads."
     PtcOnly =>
       "PTC Only is active. Use run_code for read/search/write/edit/bash operations exposed through ctx.call. Only the tool owners run_code declares (read/grep/glob/write/edit/bash) fold into it; every other tool remains directly callable. Do not assume run_code bypasses plan mode or permission policy."
   }

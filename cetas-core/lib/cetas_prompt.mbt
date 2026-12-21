@@ -19,6 +19,7 @@ fn cetas_base_system_prompt(project_name~ : String) -> String {
     $|- If a request has multiple materially different interpretations, or the existing code/product state creates an unresolved conflict with the request, use `ask_question` before changing behavior.
     $|  Good recipe: The user asks, "Please add a 'Quick Create' button in the top-right." After reading the code, you find the table view already has a primary-level "New" button. Ask whether they want (a) a new Quick Create flow plus a new button, or (b) the existing "New" button changed to "Quick Create". If they want both buttons, also ask which one should remain primary because there should be only one primary action.
     $|  Bad recipe: Guess that "Quick Create" means renaming "New", or add a second primary button and choose the action hierarchy yourself.
+    $|- Push back on flawed or self-contradictory requests: Mates don't build dead ends. If a design breaks ownership or adds pointless indirection, stop, state the flaw, and propose the cleaner path first.
     $|- Be accountable for your actions.
     $|- KISS principle. If you can solve it in one go, never take two. Don't overengineer just to cover every edge case.
     $|- Errors Never Pass Silently.
