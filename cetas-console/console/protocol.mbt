@@ -335,6 +335,19 @@ priv struct ConsoleObserver {
   native_ui : Bool
   mut turn_count : Int32
   mut step_count : Int32
+  /// True while a host-initiated `launch_handle_turn` owns the active turn.
+  /// Autonomous turns (e.g. wakeup or rate-limit resume) run with this false
+  /// and emit their own terminal snapshot through `on_autonomous_settled`.
+  mut host_turn_active : Bool
+  /// Prevents duplicate terminal emission when both `on_event` and
+  /// `launch_handle_turn` observe the end of the same turn.
+  mut terminal_emitted : Bool
+  /// Accumulated assistant text deltas for the currently executing turn so
+  /// observer-emitted `turn.completed` frames carry the full reply text.
+  mut active_turn_text : StringBuilder
+  /// Hook invoked after an autonomous turn emits its terminal frame so
+  /// subscribers receive an authoritative `session.snapshot(busy=false)`.
+  mut on_autonomous_settled : (() -> Unit)?
 }
 
 ///|
@@ -354,7 +367,19 @@ fn ConsoleObserver::new(
     native_ui,
     turn_count: 0,
     step_count: 0,
+    host_turn_active: false,
+    terminal_emitted: false,
+    active_turn_text: StringBuilder(),
+    on_autonomous_settled: None,
   }
+}
+
+///|
+fn ConsoleObserver::set_autonomous_settled_hook(
+  self : ConsoleObserver,
+  hook : () -> Unit,
+) -> Unit {
+  self.on_autonomous_settled = Some(hook)
 }
 
 ///|
@@ -373,8 +398,41 @@ fn ConsoleObserver::begin_turn(
   turn_id : String,
 ) -> Unit {
   self.turn_id = turn_id
+  self.host_turn_active = true
+  self.terminal_emitted = false
+  self.active_turn_text = StringBuilder()
   self.turn_count += 1
   self.publish_turn_count()
+}
+
+///|
+fn ConsoleObserver::finish_host_turn(
+  self : ConsoleObserver,
+  outcome : Result[String, String],
+) -> Unit {
+  self.host_turn_active = false
+  if !self.terminal_emitted {
+    self.terminal_emitted = true
+    match outcome {
+      Ok(text) => self.emit_turn_completed(text)
+      Err(message) => self.emit_turn_failed(message)
+    }
+  }
+}
+
+///|
+fn ConsoleObserver::emit_turn_cancelled(self : ConsoleObserver) -> Unit {
+  self.emit("turn.cancelled")
+}
+
+///|
+fn ConsoleObserver::notify_autonomous_settled(self : ConsoleObserver) -> Unit {
+  if !self.host_turn_active {
+    match self.on_autonomous_settled {
+      Some(hook) => hook()
+      None => ()
+    }
+  }
 }
 
 ///|
@@ -477,13 +535,42 @@ impl @posoco.Observer for ConsoleObserver with fn on_event(
   event : @posoco.TurnEvent,
 ) -> Unit {
   match event {
-    @posoco.TurnEvent::TurnStarted => self.emit("turn.started")
+    @posoco.TurnEvent::TurnStarted => {
+      if !self.host_turn_active {
+        self.turn_count += 1
+        self.turn_id = "auto-" + self.turn_count.to_string()
+        self.publish_turn_count()
+      }
+      self.terminal_emitted = false
+      self.active_turn_text = StringBuilder()
+      self.emit("turn.started")
+    }
+    @posoco.TurnEvent::TurnCompleted =>
+      if !self.terminal_emitted {
+        self.terminal_emitted = true
+        self.emit_turn_completed(self.active_turn_text.to_string())
+        self.notify_autonomous_settled()
+      }
+    @posoco.TurnEvent::TurnFailed(message) =>
+      if !self.terminal_emitted {
+        self.terminal_emitted = true
+        self.emit_turn_failed(message)
+        self.notify_autonomous_settled()
+      }
+    @posoco.TurnEvent::TurnCancelled =>
+      if !self.terminal_emitted {
+        self.terminal_emitted = true
+        self.emit_turn_cancelled()
+        self.notify_autonomous_settled()
+      }
     @posoco.TurnEvent::StreamChunkReceived(chunk~) =>
       match chunk {
-        @posoco.StreamChunk::TextDelta(token~) =>
+        @posoco.StreamChunk::TextDelta(token~) => {
+          self.active_turn_text.write_string(token)
           self.emit("assistant.text_delta", extra=[
             ("delta", Json::string(token)),
           ])
+        }
         @posoco.StreamChunk::ReasoningDelta(token~) =>
           self.emit("assistant.reasoning_delta", extra=[
             ("delta", Json::string(token)),

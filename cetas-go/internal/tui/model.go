@@ -143,6 +143,7 @@ type model struct {
 	markdownThemeKey            string
 	streaming                   string
 	reasoning                   string
+	turnFSM                     turnFSM
 	running                     bool
 	// aborting marks a turn_abort in flight, so Esc re-presses are ignored until a
 	// snapshot or a terminal turn event settles the posture.
