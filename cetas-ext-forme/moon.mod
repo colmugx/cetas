@@ -13,6 +13,6 @@ keywords = [ "cetas", "posoco", "help", "self-description", "manual" ]
 description = "Cetas self-description extension: the product manual as built-in skills plus the /help command"
 
 import {
-  "colmugx/posoco@0.28.3",
+  "colmugx/posoco@0.28.4",
   "colmugx/posoco-ext-skills@0.2.0",
 }
