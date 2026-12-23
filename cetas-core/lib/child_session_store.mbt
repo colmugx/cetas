@@ -1,9 +1,9 @@
 ///|
 /// One transcript store per child composer, so resumed children recover their
 /// own history. A host can supply a durable port to keep it across restarts.
-pub struct CetasChildSessionStore {
-  priv sessions : Map[String, @posoco.Session]
-  priv durable : &@posoco.SessionPort?
+struct CetasChildSessionStore {
+  sessions : Map[String, @posoco.Session]
+  durable : &@posoco.SessionPort?
 }
 
 ///|

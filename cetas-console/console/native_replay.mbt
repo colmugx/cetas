@@ -816,26 +816,26 @@ fn replay_block_count(json : Json) -> Result[Int32, String] {
 /// (metadata first) plus absolute projected-block prefix sums. It is the only
 /// per-session state replay needs; pages and sources read the file again from
 /// the recorded offsets instead of keeping messages in memory.
-pub struct NativeReplayIndex {
-  priv session_id : String
-  priv path : String
-  priv mut revision : String
-  priv mut total : Int32
-  priv context : Json
-  priv starts : Array[Int64]
-  priv firsts : Array[Int32]
+struct NativeReplayIndex {
+  session_id : String
+  path : String
+  mut revision : String
+  mut total : Int32
+  context : Json
+  starts : Array[Int64]
+  firsts : Array[Int32]
   /// File size this line table was built from; appends extend from here.
-  priv mut size : Int64
+  mut size : Int64
   /// Last bytes of the indexed prefix; an append-only extension verifies them
   /// before trusting the cached table (a truncate/rewrite invalidates it).
-  priv mut anchor : Bytes
+  mut anchor : Bytes
   /// First line of the journal (up to 8 KiB); metadata rewrites (the store's
   /// model-selection refresh) invalidate instead of silently keeping a stale
   /// `context`.
-  priv meta_anchor : Bytes
-  priv mut ended_with_newline : Bool
+  meta_anchor : Bytes
+  mut ended_with_newline : Bool
   /// True when this revision was produced by scanning only appended bytes.
-  priv mut incremental : Bool
+  mut incremental : Bool
 }
 
 ///|
@@ -1277,9 +1277,9 @@ async fn native_replay_extend_index(
 /// invalidated by the file revision (size + mtime); the oldest entry is evicted
 /// when the cache grows past `REPLAY_CACHE_LIMIT`, so a long-lived native host
 /// cannot accumulate one line table per resumed session.
-pub struct NativeReplayCache {
-  priv entries : Map[String, NativeReplayIndex]
-  priv order : Array[String]
+struct NativeReplayCache {
+  entries : Map[String, NativeReplayIndex]
+  order : Array[String]
 }
 
 ///|

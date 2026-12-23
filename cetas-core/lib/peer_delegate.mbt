@@ -8,10 +8,10 @@
 /// source, and context loader still apply. The task never enters the target's
 /// main transcript and never waits on a human: a delegate that outlives its
 /// budget is cancelled with an explicit failure.
-pub struct CetasPeerDelegate {
-  priv composer : &@subagent.ChildComposer
-  priv slot : String
-  priv mut counter : Int32
+struct CetasPeerDelegate {
+  composer : &@subagent.ChildComposer
+  slot : String
+  mut counter : Int32
 }
 
 ///|

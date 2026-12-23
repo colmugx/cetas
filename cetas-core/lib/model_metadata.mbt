@@ -1,7 +1,7 @@
 ///|
-pub struct FileModelMetadataStore {
-  priv fs : &@workspace.WorkspaceFs
-  priv home : String
+struct FileModelMetadataStore {
+  fs : &@workspace.WorkspaceFs
+  home : String
 }
 
 ///|

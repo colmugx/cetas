@@ -332,9 +332,9 @@ priv struct NativeSessionCatalogCacheEntry {
 /// Bounded in-memory `(path, size_bytes, modified_ms)` metadata cache shared
 /// across `/sessions` catalog pages and workspace session lists. Unchanged
 /// journal files are never re-opened or re-parsed on repeated picker openings.
-pub struct NativeSessionCatalogCache {
-  priv entries : Map[String, NativeSessionCatalogCacheEntry]
-  priv order : Array[String]
+struct NativeSessionCatalogCache {
+  entries : Map[String, NativeSessionCatalogCacheEntry]
+  order : Array[String]
 }
 
 ///|

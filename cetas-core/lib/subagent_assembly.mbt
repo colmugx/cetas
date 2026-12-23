@@ -2,23 +2,23 @@
 /// Shared child composition. Hosts fork their model selection and reconstruct
 /// tools and skills; Cetas supplies a fresh agent, workspace permission policy,
 /// session/observer ports, and optional project context and question routing.
-pub struct CetasChildComposer {
-  priv model_fork : (String, String?) -> &@posoco.Extension raise @subagent.ComposerError
-  priv parent_mode : () -> @permission.PermissionMode
-  priv child_store : CetasChildSessionStore
-  priv approval : &@permission.ApprovalSource?
-  priv ui : &@posoco.UiPort?
-  priv question : @subagent.ParentQuestionChannel?
-  priv question_endpoint : &@askquestion.QuestionEndpoint?
-  priv extra_exts : Array[&@posoco.Extension]
-  priv context_fs : &@workspace.WorkspaceFs
-  priv cwd : String
-  priv home : String
-  priv default_tools : Array[String]
-  priv build_tools : (Array[String], &@askquestion.QuestionEndpoint?) -> Array[
+struct CetasChildComposer {
+  model_fork : (String, String?) -> &@posoco.Extension raise @subagent.ComposerError
+  parent_mode : () -> @permission.PermissionMode
+  child_store : CetasChildSessionStore
+  approval : &@permission.ApprovalSource?
+  ui : &@posoco.UiPort?
+  question : @subagent.ParentQuestionChannel?
+  question_endpoint : &@askquestion.QuestionEndpoint?
+  extra_exts : Array[&@posoco.Extension]
+  context_fs : &@workspace.WorkspaceFs
+  cwd : String
+  home : String
+  default_tools : Array[String]
+  build_tools : (Array[String], &@askquestion.QuestionEndpoint?) -> Array[
     &@posoco.Extension,
   ] raise @posoco.CompositionError
-  priv build_skills : async (Array[String]) -> &@posoco.Extension? raise @posoco.CompositionError
+  build_skills : async (Array[String]) -> &@posoco.Extension? raise @posoco.CompositionError
 }
 
 ///|
