@@ -120,12 +120,15 @@ test "github-copilot is registered as OAuth-only refreshable provider" {
     provider_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
   )
   assert_true(
-    oauth_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
-  )
-  assert_true(
     refreshable_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
   )
   assert_false(
     api_key_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
+  )
+  // Login is offered only in builds that carry the injected application
+  // identity; a source build keeps the provider out of every login surface.
+  assert_eq(
+    oauth_factories(ctx).any(fn(f) { f.provider_id() == "github-copilot" }),
+    !COPILOT_OAUTH_CLIENT_ID.is_empty(),
   )
 }

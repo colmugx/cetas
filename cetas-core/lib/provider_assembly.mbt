@@ -20,12 +20,6 @@
 /// reuse it so they cannot diverge.
 
 ///|
-/// Public GitHub OAuth App client ID for the GitHub Copilot subscription
-/// provider. Placeholder until the Posoco/Cetas registered OAuth App ID is
-/// supplied.
-pub const COPILOT_OAUTH_CLIENT_ID : String = ""
-
-///|
 pub fn provider_factories(
   ctx : @devkit.ExtContext,
 ) -> Array[&@llm.ProviderFactory] {
@@ -173,13 +167,21 @@ pub fn oauth_factories(
   let kimi = @kimi.KimiProvider(ctx~, device_id~)
   let openai = @openai.OpenAIProvider()
   let opencode_go = @opencode_go.OpenCodeGoProvider(ctx~)
-  let copilot = @copilot.CopilotProvider(COPILOT_OAUTH_CLIENT_ID, ctx~)
-  [
+  let factories : Array[&@llm.OAuthFactory] = [
     kimi as &@llm.OAuthFactory,
     openai as &@llm.OAuthFactory,
     opencode_go as &@llm.OAuthFactory,
-    copilot as &@llm.OAuthFactory,
   ]
+  // The Copilot device flow authorizes the application identity baked into
+  // this build; without it every login attempt can only fail, so the provider
+  // is not advertised as a login target.
+  if !COPILOT_OAUTH_CLIENT_ID.is_empty() {
+    factories.push(
+      @copilot.CopilotProvider(COPILOT_OAUTH_CLIENT_ID, ctx~)
+      as &@llm.OAuthFactory,
+    )
+  }
+  factories
 }
 
 ///|

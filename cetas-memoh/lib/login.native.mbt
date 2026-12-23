@@ -46,12 +46,17 @@ fn memoh_oauth_factories(
   ctx : @devkit.ExtContext,
   device_id~ : String = "",
 ) -> Array[&@llm.OAuthFactory] {
-  [
+  let factories : Array[&@llm.OAuthFactory] = [
     @kimi.KimiProvider(ctx~, device_id~),
     @openai.OpenAIProvider(),
     @opencode_go.OpenCodeGoProvider(ctx~),
-    @copilot.CopilotProvider(@cetas_core.COPILOT_OAUTH_CLIENT_ID, ctx~),
   ]
+  if !@cetas_core.COPILOT_OAUTH_CLIENT_ID.is_empty() {
+    factories.push(
+      @copilot.CopilotProvider(@cetas_core.COPILOT_OAUTH_CLIENT_ID, ctx~),
+    )
+  }
+  factories
 }
 
 ///|

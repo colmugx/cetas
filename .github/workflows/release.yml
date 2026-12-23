@@ -232,6 +232,21 @@ jobs:
       - name: moon update (native workspace)
         run: moon update
 
+      # The Copilot OAuth application identity ships inside the binary and is
+      # never committed, so the release channel injects it here; a tagged
+      # release refuses to build without it.
+      - name: inject the GitHub Copilot OAuth application identity (unix)
+        if: matrix.os != 'windows-latest'
+        env:
+          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
+        run: python3 scripts/inject_copilot_identity.py
+
+      - name: inject the GitHub Copilot OAuth application identity (Windows)
+        if: matrix.os == 'windows-latest'
+        env:
+          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
+        run: python scripts/inject_copilot_identity.py
+
       - name: moon build (native workspace release)
         run: moon build --target native --release
 
@@ -427,6 +442,10 @@ jobs:
           go build -o "$env:RUNNER_TEMP\moon-cc-wrapper.exe" ./tools/moon-cc-wrapper
           "MOON_CC_WRAPPER=$env:RUNNER_TEMP\moon-cc-wrapper.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
           "MOONBIT_ALLOCATOR=system" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: inject the GitHub Copilot OAuth application identity
+        env:
+          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
+        run: python scripts/inject_copilot_identity.py
       - name: Build MoonBit runtime
         run: |
           moon update
@@ -494,9 +513,40 @@ jobs:
           name: binary-native-windows-x64
           path: stage/cetas-windows-x64.zip
 
+  keychain-addon:
+    name: build the macOS Keychain addon
+    needs: [deps]
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: checkout cetas and extension
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REF }}
+          submodules: recursive
+
+      # One universal addon serves macOS arm64 and x64. The npm bundle job is
+      # Linux, so the Mach-O slice is built here and attached to the artifact.
+      - name: build universal addon
+        working-directory: cetas-js
+        run: |
+          cc -shared -fPIC -O2 -arch arm64 -arch x86_64 \
+            -I ../extension/posoco-kit-keychain/src \
+            native/keychain_addon.c \
+            -o cetas-keychain.node \
+            -framework Security -framework CoreFoundation
+          lipo -info cetas-keychain.node | grep -q "x86_64 arm64"
+
+      - name: upload addon
+        uses: actions/upload-artifact@v6
+        with:
+          name: cetas-keychain-darwin
+          path: cetas-js/cetas-keychain.node
+          if-no-files-found: error
+
   cetas-js-dist:
     name: build cetas-js npm dist (node bundle)
-    needs: [deps]
+    needs: [deps, keychain-addon]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -548,15 +598,26 @@ jobs:
         working-directory: cetas-js
         run: moon update
 
+      - name: inject the GitHub Copilot OAuth application identity
+        env:
+          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
+        run: python3 scripts/inject_copilot_identity.py
+
       # Platform-independent JS bundle: no per-platform matrix, one artifact
       # feeds the npm staging (manual dispatch of npm-publish.yml).
+      - name: download the macOS Keychain addon
+        uses: actions/download-artifact@v7
+        with:
+          name: cetas-keychain-darwin
+          path: cetas-js/native
+
       - name: build node bundle
         working-directory: cetas-js
         run: bun build.ts --node-bundle
 
       - name: package dist
         working-directory: cetas-js
-        run: tar -czf cetas-js-dist.tar.gz -C dist cetas.js
+        run: tar -czf cetas-js-dist.tar.gz -C dist cetas.js cetas-keychain.node
 
       - name: upload dist
         uses: actions/upload-artifact@v6

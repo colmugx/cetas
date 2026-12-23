@@ -9,7 +9,12 @@ test "Memoh login candidates use only registered provider capabilities" {
   // The Go subscription plane is a separate gateway from Zen: a Zen key is
   // refused by the Go usage endpoint, so it must offer its own credentials.
   assert_true(ids.contains("opencode-go"))
-  assert_true(ids.contains("github-copilot"))
+  // Copilot login needs the application identity injected by the release
+  // channel; a source build must not offer it.
+  assert_eq(
+    ids.contains("github-copilot"),
+    !@cetas_core.COPILOT_OAUTH_CLIENT_ID.is_empty(),
+  )
   for option in choices {
     assert_true(
       option.methods.contains("api_key") || option.methods.contains("oauth"),
