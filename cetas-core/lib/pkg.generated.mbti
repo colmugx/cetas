@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "colmugx/cetas-core/lib"
 
 import {
@@ -318,16 +318,12 @@ pub(all) struct CetasCapability {
   recipe : String?
 }
 
-pub struct CetasChildComposer {
-  // private fields
-}
+type CetasChildComposer
 pub fn CetasChildComposer::new(model_fork~ : (String, String?) -> &@port.Extension raise @posoco-ext-subagent.ComposerError, parent_mode~ : () -> @posoco-ext-permission.PermissionMode, child_store? : CetasChildSessionStore?, approval? : &@posoco-ext-permission.ApprovalSource?, ui? : &@port.UiPort?, question? : @posoco-ext-subagent.ParentQuestionChannel?, question_endpoint? : &@posoco-ext-askquestion.QuestionEndpoint?, extra_exts? : Array[&@port.Extension], context_fs~ : &@posoco-ext-workspace.WorkspaceFs, cwd~ : String, home~ : String, default_tools~ : Array[String], build_tools~ : (Array[String], &@posoco-ext-askquestion.QuestionEndpoint?) -> Array[&@port.Extension] raise @error.CompositionError, build_skills~ : async (Array[String]) -> &@port.Extension? raise @error.CompositionError) -> Self
 pub fn CetasChildComposer::resolve_child_mode(Self, @posoco-ext-permission.PermissionMode) -> @posoco-ext-permission.PermissionMode
 pub impl @posoco-ext-subagent.ChildComposer for CetasChildComposer
 
-pub struct CetasChildSessionStore {
-  // private fields
-}
+type CetasChildSessionStore
 pub async fn CetasChildSessionStore::clear_session(Self, String) -> Unit raise @error.SessionError
 pub async fn CetasChildSessionStore::load(Self, String) -> @types.Session raise @error.SessionError
 pub fn CetasChildSessionStore::new(durable? : &@port.SessionPort?) -> Self
@@ -340,9 +336,7 @@ pub(all) struct CetasModelManager {
   control : &@posoco-kit-model-management.ModelManagerControl
 }
 
-pub struct CetasPeerDelegate {
-  // private fields
-}
+type CetasPeerDelegate
 pub async fn CetasPeerDelegate::run(Self, String, Int32) -> Result[String, String] noraise
 
 pub(all) struct CetasPlatform {
@@ -430,9 +424,7 @@ pub(all) struct CompactRunOutcome {
 pub fn CompactRunOutcome::equal(Self, Self) -> Bool
 pub fn CompactRunOutcome::not_equal(Self, Self) -> Bool
 
-pub struct FileModelMetadataStore {
-  // private fields
-}
+type FileModelMetadataStore
 pub fn FileModelMetadataStore::FileModelMetadataStore(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> Self
 pub async fn FileModelMetadataStore::read(Self) -> @json.Json?
 pub async fn FileModelMetadataStore::write(Self, @json.Json) -> Unit

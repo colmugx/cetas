@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "colmugx/cetas-console/console"
 
 import {
@@ -199,17 +199,9 @@ pub impl @port.Extension for NativePiGuest
 pub impl @port.Lifecycle for NativePiGuest
 pub impl @port.ToolProvider for NativePiGuest
 
-pub struct NativeReplayCache {
-  // private fields
-}
+type NativeReplayCache
 
-pub struct NativeReplayIndex {
-  // private fields
-}
-
-pub struct NativeSessionCatalogCache {
-  // private fields
-}
+type NativeSessionCatalogCache
 pub fn NativeSessionCatalogCache::new() -> Self
 
 pub struct PeerHost {

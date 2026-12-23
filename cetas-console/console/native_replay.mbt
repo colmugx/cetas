@@ -816,7 +816,7 @@ fn replay_block_count(json : Json) -> Result[Int32, String] {
 /// (metadata first) plus absolute projected-block prefix sums. It is the only
 /// per-session state replay needs; pages and sources read the file again from
 /// the recorded offsets instead of keeping messages in memory.
-struct NativeReplayIndex {
+priv struct NativeReplayIndex {
   session_id : String
   path : String
   mut revision : String
