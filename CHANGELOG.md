@@ -2,6 +2,74 @@
 
 Entries in this file are written by `scripts/release.py` at release time, as `## X.Y.Z (YYYY-MM-DD)` sections ordered newest first.
 
+## 0.15.0 (2026-12-24)
+
+## Native Ver.（cetas-go）
+
+### Feats
+
+- Start a turn straight from the command line: `cetas "<prompt>"`, `cetas -p "<prompt>"`, and `cetas -s <session-id>` open the TUI and submit/resume immediately; if first-run setup intervenes, the prompt is parked in the composer so it is never lost.
+- Full-duplex same-session sharing: several Cetas instances can occupy the same session at once without any environment flag, the session lease is handed over automatically when the earlier occupant leaves, and prompts typed by peer occupants appear live in your transcript.
+- Rex integration: inside a Rex terminal block Cetas reports its live state over OSC 7501 (`idle` / `working` / `blocked` / `done` / `error`) and receives the Rex block context in its system prompt, so Rex scripts and other agents can orchestrate it.
+- GitHub Copilot subscription provider: sign in with GitHub device login, models available to your account are discovered automatically, OAuth access is renewed in the background, and Copilot quota / rate-limit usage is reported.
+- Profiles can now carry skills, MCP servers and custom instruction text in addition to extensions.
+- Explicit skill activation: `$name` (also CJK `¥name` / `￥name`) outside code blocks activates the skill before the first model call; user-invoked-only skills stay out of search results but remain activatable on demand.
+
+### Fixes
+
+- `/credentials` now completes end to end in the TUI (confirmation prompts can be answered and the result shows in the transcript); the selected credential backend is forwarded to provider login and provider tools, and macOS Keychain failures surface OSStatus diagnostics.
+- The lazy tool gateway now reports a child tool failure (for example a bad argument or schema mismatch) back to the model with actionable details instead of aborting the turn.
+- Model requests retry transient failures automatically — connection errors, 408/502/503/5xx, mid-stream resets, truncated streams — with a visible retry status; retries survive effort changes and re-login.
+- Windows PowerShell tool: pipe deadlock and the 1-second stall are gone, output is read as UTF-8 with fallback and supports timeouts, read-only PowerShell cmdlets are auto-approved in Auto mode, and idiomatic `2>$null` no longer makes a read-only command look mutating.
+
+## NPM Ver.（cetas-js）
+
+### Feats
+
+- Start a turn straight from the command line: `cetas-js "<prompt>"`, `cetas-js -p "<prompt>"`, `cetas-js -s <session-id>` (plus `--lang`) open the TUI and submit/resume immediately; with setup pending the prompt is parked in the editor.
+- Full-duplex same-session sharing: multiple Cetas instances can occupy the same session at once without any environment flag, the session lease transfers automatically when the first occupant leaves, and prompts from peer occupants are rendered in the transcript.
+- Rex integration: inside a Rex terminal block Cetas receives the Rex block context in its system prompt, while OSC 7501 reporting stays with the alt-screen renderer so frames are not duplicated.
+- GitHub Copilot subscription provider: sign in with GitHub device login, models available to your account are discovered automatically, OAuth access is renewed in the background, and Copilot quota / rate-limit usage is reported.
+- Profiles can now carry skills, MCP servers and custom instruction text in addition to extensions.
+- Programmatic tool calling is now proactive: PTC Hybrid and the Bunraku script runner guide the agent to batch predictable work (3+ reads/searches/edits/checks, loops over files, bulk transforms, local filtering of large output) through `run_code` with staged progress instead of serial tool turns.
+- Explicit skill activation: `$name` (also CJK `¥name` / `￥name`) outside code blocks activates the skill before the first model call; user-invoked-only skills stay out of search results but remain activatable on demand.
+
+### Fixes
+
+- `/credentials` now completes end to end in the TUI, the selected credential backend reaches provider login and provider tools, macOS Keychain failures report OSStatus diagnostics, and development checkouts build the keychain addon on demand.
+- The lazy tool gateway now reports a child tool failure (for example a bad argument or schema mismatch) back to the model with actionable details instead of aborting the turn.
+- Model requests retry transient failures automatically — connection errors, 408/502/503/5xx, mid-stream resets, truncated streams — with a visible retry status; retries survive effort changes and re-login.
+- Windows PowerShell tool: pipe deadlock and the 1-second stall are gone, output is read as UTF-8 with fallback and supports timeouts, read-only PowerShell cmdlets are auto-approved in Auto mode, and `2>$null` no longer makes a read-only command look mutating.
+
+## ACP Ver.（cetas-acp）
+
+### Feats
+
+- GitHub Copilot subscription provider: sign in with GitHub device login from the editor, account models are discovered automatically, OAuth access is renewed in the background, and Copilot quota / rate-limit usage is reported.
+- Profiles can now carry skills, MCP servers and custom instruction text in addition to extensions.
+- Explicit skill activation: `$name` mentions outside code blocks activate the skill before the first model call; user-invoked-only skills stay out of search results but remain activatable on demand.
+
+### Fixes
+
+- The lazy tool gateway now reports a child tool failure (for example a bad argument or schema mismatch) back to the model with actionable details instead of aborting the turn.
+- Model requests retry transient failures automatically — connection errors, 408/502/503/5xx, mid-stream resets, truncated streams — instead of failing the prompt outright.
+- Windows PowerShell tool: pipe deadlock and the 1-second stall are gone, output is read as UTF-8 with fallback and supports timeouts, and read-only PowerShell cmdlets are auto-approved in Auto mode.
+
+## Run Ver.（cetas-run）
+
+### Feats
+
+- Pass the task with `-p` / `--prompt "<task>"` (mutually exclusive with `-- <task>`), and get stricter flag parsing for `--model`, `--effort`, `--session`, `--permission` and prompts.
+- Rex integration: when launched from a Rex block, Cetas reports live status over OSC 7501 on stderr (stdout stays answer-only / pure JSONL) and injects the Rex block context into its system prompt.
+- GitHub Copilot subscription provider: sign in with GitHub device login, account models are discovered automatically, OAuth access is renewed in the background, and Copilot quota / rate-limit usage is reported.
+- Profiles can now carry skills, MCP servers and custom instruction text in addition to extensions.
+
+### Fixes
+
+- The lazy tool gateway now reports a child tool failure (for example a bad argument or schema mismatch) back to the model with actionable details instead of aborting the turn.
+- Model requests retry transient failures automatically — connection errors, 408/502/503/5xx, mid-stream resets, truncated streams — instead of failing the run outright.
+- Windows PowerShell tool: pipe deadlock and the 1-second stall are gone, output is read as UTF-8 with fallback and supports timeouts, and read-only PowerShell cmdlets are auto-approved in Auto mode.
+
 ## 0.14.0 (2026-12-06)
 
 ## General
