@@ -275,11 +275,20 @@ export class SubagentActivityStore {
     return this.records.get(child_session);
   }
 
-  /** Most recent running activity for a parent tool call, if any. */
+  /**
+   * Most recent running foreground activity for a parent tool call, if any.
+   * Background children are header-only: their spawn call returned an
+   * acknowledgement and its row is not a progress row, even though their
+   * frames name that call id too.
+   */
   runningForParentCall(parent_call: string): SubagentActivity | undefined {
     let latest: SubagentActivity | undefined;
     for (const record of this.records.values()) {
-      if (record.parent_call === parent_call && this.isRunnable(record)) {
+      if (
+        record.parent_call === parent_call &&
+        record.background !== true &&
+        this.isRunnable(record)
+      ) {
         latest ??= record;
       }
     }
