@@ -68,9 +68,6 @@ jobs:
       - name: npm staging tests
         run: python3 -m unittest scripts/test_npm_stage.py
 
-      - name: Copilot identity injection tests
-        run: python3 -m unittest scripts/test_inject_copilot_identity.py
-
       - name: package-manager manifest generator tests
         run: python3 -m unittest scripts/test_package_managers.py
 

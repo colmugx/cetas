@@ -36,11 +36,6 @@ jobs:
       - name: resolve shared root workspace
         run: moon update
 
-      - name: inject the GitHub Copilot OAuth application identity
-        env:
-          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
-        run: python3 scripts/inject_copilot_identity.py --require
-
       - name: harness self-check
         run: moon run --target native cetas-memoh/scripts/memoh_live_e2e.mbtx -- --self-check
 

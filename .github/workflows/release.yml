@@ -232,21 +232,6 @@ jobs:
       - name: moon update (native workspace)
         run: moon update
 
-      # The Copilot OAuth application identity ships inside the binary and is
-      # never committed, so the release channel injects it here; a tagged
-      # release refuses to build without it.
-      - name: inject the GitHub Copilot OAuth application identity (unix)
-        if: matrix.os != 'windows-latest'
-        env:
-          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
-        run: python3 scripts/inject_copilot_identity.py
-
-      - name: inject the GitHub Copilot OAuth application identity (Windows)
-        if: matrix.os == 'windows-latest'
-        env:
-          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
-        run: python scripts/inject_copilot_identity.py
-
       - name: moon build (native workspace release)
         run: moon build --target native --release
 
@@ -442,10 +427,6 @@ jobs:
           go build -o "$env:RUNNER_TEMP\moon-cc-wrapper.exe" ./tools/moon-cc-wrapper
           "MOON_CC_WRAPPER=$env:RUNNER_TEMP\moon-cc-wrapper.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
           "MOONBIT_ALLOCATOR=system" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: inject the GitHub Copilot OAuth application identity
-        env:
-          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
-        run: python scripts/inject_copilot_identity.py
       - name: Build MoonBit runtime
         run: |
           moon update
@@ -597,11 +578,6 @@ jobs:
       - name: moon update (cetas-js)
         working-directory: cetas-js
         run: moon update
-
-      - name: inject the GitHub Copilot OAuth application identity
-        env:
-          CETAS_COPILOT_OAUTH_CLIENT_ID: ${{ secrets.CETAS_COPILOT_OAUTH_CLIENT_ID }}
-        run: python3 scripts/inject_copilot_identity.py
 
       # Platform-independent JS bundle: no per-platform matrix, one artifact
       # feeds the npm staging (manual dispatch of npm-publish.yml).
