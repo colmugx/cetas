@@ -559,6 +559,7 @@ async fn compose_native_subagents(
   )
   let control = manager.manager_control()
   let ctx : @cetas_core.HostContext = { fs, cwd, home, }
+  let shell_wrapper = @cetas_core.resolve_cetas_shell_wrapper(ctx~)
   @cetas_core.compose_cetas_subagents(
     catalog~,
     config~,
@@ -580,7 +581,13 @@ async fn compose_native_subagents(
         home~,
         default_tools=native_child_tool_names(),
         build_tools=(names, question) => {
-          build_cetas_tools(ctx~, names, question~, host_group=Some(group))
+          build_cetas_tools(
+            ctx~,
+            names,
+            question~,
+            host_group=Some(group),
+            shell_wrapper~,
+          )
         },
         build_skills=requested => {
           build_cetas_skills(
