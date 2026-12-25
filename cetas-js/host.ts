@@ -23,6 +23,7 @@ import {
   type ParsedCetasJsCli,
 } from "./src/app/host-config.ts";
 import { bootstrapSettings } from "./src/app/settings-bootstrap.ts";
+import { bootstrapFuwaboxHelper } from "./src/app/fuwabox-helper.ts";
 import { runUpdateCheck, updateNoticeMessage } from "./src/app/update-check.ts";
 import { cetasVersion, detectChannel, detectPackageManager } from "./src/app/version.ts";
 import { installHostFaultHandler } from "./src/host-fault.ts";
@@ -72,6 +73,7 @@ async function main(): Promise<void> {
     hostHelpNote: localizedCetasTuiHelpNote(),
     versionNote,
   });
+  bootstrapFuwaboxHelper(versionInfo.version);
   await bootstrapSettings(config.home);
   const sessionId = newSessionId();
   // The shell is constructed before the agent exists, so it receives the

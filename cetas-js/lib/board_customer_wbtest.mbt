@@ -68,6 +68,7 @@ fn customer_factory(
     ctx: { fs: @workspace.JsWorkspaceFs(), cwd: directory, home: directory, },
     selections: Map([]),
     host_group: None,
+    shell_wrapper: None,
   }
 }
 

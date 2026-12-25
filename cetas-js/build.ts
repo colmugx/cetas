@@ -14,7 +14,7 @@
 //
 // Public composition is checked in as MoonBit source; building does not
 // mutate the package graph or generate recipe sources.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { moonbit } from "bun-plugin-moonbit";
 import type { BunPlugin } from "bun";
@@ -132,6 +132,22 @@ const nodeKeychainAsset = keychainAssetVariant("src/app/keychain-asset.node.ts")
 const bunKeychainAsset = keychainAssetVariant("src/app/keychain-asset.bun.ts");
 const unsupportedKeychainAsset = keychainAssetVariant("src/app/keychain-asset.none.ts");
 
+const FUWABOX_HELPER = "native/fuwabox-helper";
+const hasBundledFuwaboxHelper = () =>
+  existsSync(join(import.meta.dir, FUWABOX_HELPER));
+
+const fuwaboxAssetVariant = (file: string): BunPlugin => ({
+  name: "cetas-fuwabox-asset",
+  setup(build) {
+    build.onResolve({ filter: /^\.\/fuwabox-asset(?:\.ts)?$/ }, () => ({
+      path: join(import.meta.dir, file),
+    }));
+  },
+});
+const nodeFuwaboxAsset = fuwaboxAssetVariant("src/app/fuwabox-asset.node.ts");
+const bunFuwaboxAsset = fuwaboxAssetVariant("src/app/fuwabox-asset.bun.ts");
+const unsupportedFuwaboxAsset = fuwaboxAssetVariant("src/app/fuwabox-asset.none.ts");
+
 const MOONBIT_DTS = {
   out: "gen/mbt.d.ts",
   externPolicy: {
@@ -198,6 +214,7 @@ if (nodeBundle) {
         dts: MOONBIT_DTS,
       }),
       process.platform === "darwin" ? nodeKeychainAsset : unsupportedKeychainAsset,
+      hasBundledFuwaboxHelper() ? nodeFuwaboxAsset : unsupportedFuwaboxAsset,
     ],
   });
   if (!result.success) {
@@ -213,6 +230,10 @@ if (nodeBundle) {
   if (addonBuilt) {
     await Bun.write("dist/cetas-keychain.node", Bun.file(KEYCHAIN_ADDON));
     console.log("✓ keychain addon  dist/cetas-keychain.node");
+  }
+  if (hasBundledFuwaboxHelper()) {
+    await Bun.write("dist/fuwabox-helper", Bun.file(FUWABOX_HELPER));
+    console.log("✓ fuwabox helper  dist/fuwabox-helper");
   }
   const stat = await Bun.file("dist/cetas.js").stat();
   console.log(
@@ -273,6 +294,9 @@ for (const name of selected.filter((n) => osFor(n) === os)) {
       process.platform === "darwin" && name.startsWith("darwin")
         ? bunKeychainAsset
         : unsupportedKeychainAsset,
+      hasBundledFuwaboxHelper() && !name.startsWith("windows")
+        ? bunFuwaboxAsset
+        : unsupportedFuwaboxAsset,
     ],
     // A shipped CLI must not load the customer's bunfig preloads (or this
     // repository's development MoonBit plugin) before its own entry point.
