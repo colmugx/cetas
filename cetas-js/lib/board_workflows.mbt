@@ -8,6 +8,7 @@ priv struct CetasWorkflowAgents {
   selections : Map[String, (String, String?)]
   /// Host-owned serving group for workflow agents' background shells.
   host_group : @async.TaskGroup?
+  shell_wrapper : &@bash.ShellCommandWrapper?
 }
 
 ///|
@@ -53,7 +54,12 @@ impl @board.WorkflowAgentFactory for CetasWorkflowAgents with fn prepare(
       },
     ]
     for
-      ext in build_cetas_tools(ctx=self.ctx, names, host_group=self.host_group) {
+      ext in build_cetas_tools(
+        ctx=self.ctx,
+        names,
+        host_group=self.host_group,
+        shell_wrapper=self.shell_wrapper,
+      ) {
       exts.push(ext)
     }
   }
@@ -140,6 +146,7 @@ async fn build_cetas_workflows(
   if !settings.enabled {
     return None
   }
+  let shell_wrapper = @cetas_core.resolve_cetas_shell_wrapper(ctx~)
   let agents = CetasWorkflowAgents::{
     manager,
     parent_mode,
@@ -147,6 +154,7 @@ async fn build_cetas_workflows(
     ctx,
     selections: Map([]),
     host_group: Some(group),
+    shell_wrapper,
   }
   let board = @board.BoardWorkflows(
     directory="\{ctx.home}/.cetas/board/\{@fs_session.project_dir_name(ctx.cwd)}",
