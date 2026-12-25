@@ -54,6 +54,52 @@ pub fn cetas_tool_names() -> Array[String] {
 }
 
 ///|
+/// Resolve a fail-closed Fuwabox command wrapper for Cetas `bash` execution.
+/// Controlled by `mode` (or `CETAS_SANDBOX` env var: `auto` | `required` | `off`)
+/// and `helper_exe` (or `FUWABOX_HELPER` env var, defaulting to `fuwabox-helper`).
+pub async fn resolve_cetas_shell_wrapper(
+  ctx~ : HostContext,
+  mode~ : @fuwabox_kit.FuwaboxSandboxMode? = None,
+  helper_exe~ : String? = None,
+) -> &@bash.ShellCommandWrapper? noraise {
+  let resolved_mode = match mode {
+    Some(m) => m
+    None =>
+      @fuwabox_kit.parse_sandbox_mode(@env.get_env_vars().get("CETAS_SANDBOX"))
+  }
+  if resolved_mode == @fuwabox_kit.Disabled {
+    return None
+  }
+  let workspace = match @workspace.WorkspacePolicy::checked(root=ctx.cwd) {
+    Ok(ws) => ws
+    Err(err) =>
+      return match resolved_mode {
+        @fuwabox_kit.Required =>
+          Some(
+            @fuwabox_kit.FailClosedCommandWrapper::new(err)
+            as &@bash.ShellCommandWrapper,
+          )
+        @fuwabox_kit.Auto | @fuwabox_kit.Disabled => None
+      }
+  }
+  @fuwabox_kit.resolve_fuwabox_wrapper(
+    workspace~,
+    mode=resolved_mode,
+    helper_exe~,
+  ) catch {
+    err =>
+      match resolved_mode {
+        @fuwabox_kit.Required =>
+          Some(
+            @fuwabox_kit.FailClosedCommandWrapper::new(err.to_string())
+            as &@bash.ShellCommandWrapper,
+          )
+        @fuwabox_kit.Auto | @fuwabox_kit.Disabled => None
+      }
+  }
+}
+
+///|
 pub fn build_cetas_tools(
   ctx~ : HostContext,
   names : Array[String],
@@ -61,6 +107,7 @@ pub fn build_cetas_tools(
   askquestion_async_timeout~ : Bool = true,
   ps1_exe~ : String? = None,
   host_group~ : @async.TaskGroup? = None,
+  shell_wrapper~ : &@bash.ShellCommandWrapper? = None,
 ) -> Array[&@posoco.Extension] raise @posoco.CompositionError {
   let anchor = @devkit.WorkspaceAnchor::WorkspaceAnchor(ctx.cwd)
   let freshness = @devkit.FreshnessGuard::FreshnessGuard()
@@ -96,7 +143,7 @@ pub fn build_cetas_tools(
           @astgrep.AstGrepTools(anchor=Some(anchor)) as &@posoco.Extension,
         )
       "bash" => {
-        let shell = @bash.ShellTools(anchor=Some(anchor))
+        let shell = @bash.ShellTools(anchor=Some(anchor), wrapper=shell_wrapper)
         match host_group {
           Some(group) => shell.attach(group)
           None => ()
@@ -242,6 +289,7 @@ pub async fn build_compiled_recipe_features(
   askquestion~ : @askquestion.AskQuestionTools? = None,
   include_default_askquestion~ : Bool = true,
   ps1_exe~ : String? = None,
+  shell_wrapper~ : &@bash.ShellCommandWrapper? = None,
 ) -> Array[&@posoco.Extension] raise @posoco.CompositionError {
   let exts : Array[&@posoco.Extension] = []
   let episodic : Array[&@posoco.Extension] = []
@@ -279,10 +327,22 @@ pub async fn build_compiled_recipe_features(
         )
       "webfetch" =>
         episodic.push(@webfetch.WebFetchTools() as &@posoco.Extension)
-      "shell" =>
-        for shell in build_cetas_tools(ctx~, ["bash"], ps1_exe~, host_group~) {
+      "shell" => {
+        let resolved_wrapper = match shell_wrapper {
+          Some(w) => Some(w)
+          None => resolve_cetas_shell_wrapper(ctx~)
+        }
+        for
+          shell in build_cetas_tools(
+            ctx~,
+            ["bash"],
+            ps1_exe~,
+            host_group~,
+            shell_wrapper=resolved_wrapper,
+          ) {
           exts.push(shell)
         }
+      }
       "skills" => {
         let skills = build_cetas_skills(
           ctx~,
