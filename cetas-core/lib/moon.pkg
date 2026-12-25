@@ -16,6 +16,7 @@ import {
   "colmugx/posoco-ext-astgrep" @astgrep,
   "colmugx/posoco-ext-webfetch" @webfetch,
   "colmugx/posoco-ext-bash" @bash,
+  "colmugx/posoco-kit-fuwabox" @fuwabox_kit,
   "colmugx/posoco-ext-ps1" @ps1,
   "colmugx/posoco-ext-skills" @skills,
   "colmugx/posoco-ext-handoff" @handoff,
