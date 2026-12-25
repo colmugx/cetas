@@ -17,6 +17,7 @@ fn build_cetas_tools(
   names : Array[String],
   question~ : &@askquestion.QuestionEndpoint? = None,
   host_group~ : @async.TaskGroup? = None,
+  shell_wrapper~ : &@bash.ShellCommandWrapper? = None,
 ) -> Array[&@posoco.Extension] raise @posoco.CompositionError {
   @cetas_core.build_cetas_tools(
     ctx~,
@@ -25,6 +26,7 @@ fn build_cetas_tools(
     askquestion_async_timeout=true,
     ps1_exe=Some("powershell"),
     host_group~,
+    shell_wrapper~,
   )
 }
 

@@ -17,6 +17,7 @@ fn build_cetas_child_composer(
   extra_exts~ : Array[&@posoco.Extension] = [],
   ctx~ : @cetas_core.HostContext,
   host_group~ : @async.TaskGroup? = None,
+  shell_wrapper~ : &@bash.ShellCommandWrapper? = None,
 ) -> @cetas_core.CetasChildComposer {
   @cetas_core.CetasChildComposer::new(
     model_fork=(slot, effort) => {
@@ -37,7 +38,7 @@ fn build_cetas_child_composer(
     home=ctx.home,
     default_tools=cetas_tool_names(),
     build_tools=(names, question) => {
-      build_cetas_tools(ctx~, names, question~, host_group~)
+      build_cetas_tools(ctx~, names, question~, host_group~, shell_wrapper~)
     },
     build_skills=requested => {
       build_cetas_skills(
@@ -79,6 +80,7 @@ async fn build_cetas_subagents(
   let catalog = @cetas_core.compose_cetas_subagent_catalog(
     loaded, canonical_cetas_tool_name,
   )
+  let shell_wrapper = @cetas_core.resolve_cetas_shell_wrapper(ctx~)
   @cetas_core.compose_cetas_subagents(
     catalog~,
     config~,
@@ -97,6 +99,7 @@ async fn build_cetas_subagents(
         question=Some(channel),
         ctx~,
         host_group~,
+        shell_wrapper~,
       )
       as &@subagent.ChildComposer
     },
