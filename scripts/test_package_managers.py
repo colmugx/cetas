@@ -40,6 +40,7 @@ class PackageManagersTests(unittest.TestCase):
         self.assertEqual(manifest["bin"], ["cetas.exe", "cetas-acp.exe", "cetas-run.exe"])
         self.assertIn("resource(\"acp\").stage", formula)
         self.assertIn("resource(\"run\").stage", formula)
+        self.assertIn("resource(\"fuwabox-helper\").stage", formula)
         self.assertNotIn("cetas-windows-x64.zip", formula)
         self.assertEqual(manifest["version"], "0.11.2")
 

@@ -2,7 +2,7 @@
 """Generate Homebrew/Scoop metadata from an existing Cetas GitHub release.
 
 This script never builds binaries or modifies release assets. It keeps the
-three independent native Unix archives and uses the existing Windows bundle.
+independent native Unix archives and uses the existing Windows bundle.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ UNIX_TARGETS = ("darwin-arm64", "linux-x64")
 FILES = tuple(
     f"{name}-{target}.tar.gz"
     for target in UNIX_TARGETS
-    for name in ("cetas", "cetas-acp", "cetas-run")
+    for name in ("cetas", "cetas-acp", "cetas-run", "fuwabox-helper")
 ) + ("cetas-windows-x64.zip",)
 
 
@@ -81,10 +81,14 @@ def formula(version: str, sha: dict[str, str]) -> str:
             f'      sha256 "{sha[main]}"',
             "",
         ))
-        for name in ("acp", "run"):
-            asset = f"cetas-{name}-{target}.tar.gz"
+        for res_name, bin_name in (
+            ("acp", "cetas-acp"),
+            ("run", "cetas-run"),
+            ("fuwabox-helper", "fuwabox-helper"),
+        ):
+            asset = f"{bin_name}-{target}.tar.gz"
             lines.extend((
-                f'      resource "{name}" do',
+                f'      resource "{res_name}" do',
                 f'        url "{asset_url(version, asset)}"',
                 f'        sha256 "{sha[asset]}"',
                 "      end",
@@ -96,12 +100,14 @@ def formula(version: str, sha: dict[str, str]) -> str:
         '    bin.install "cetas"',
         '    resource("acp").stage { bin.install "cetas-acp" }',
         '    resource("run").stage { bin.install "cetas-run" }',
+        '    resource("fuwabox-helper").stage { bin.install "fuwabox-helper" }',
         "  end",
         "",
         "  test do",
         '    assert_match "cetas #{version}", shell_output("#{bin}/cetas --version")',
         '    assert_match "cetas-acp", shell_output("#{bin}/cetas acp --version")',
         '    assert_match "cetas-run", shell_output("#{bin}/cetas run --version")',
+        '    assert_match "backend", shell_output("#{bin}/fuwabox-helper --probe")',
         "  end",
         "end",
         "",
