@@ -1,7 +1,7 @@
 ///|
 async test "resolve_cetas_shell_wrapper fails closed when Required and helper is missing" {
   let fs = FakeFs()
-  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo" }
+  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo", }
   let wrapper = resolve_cetas_shell_wrapper(
     ctx~,
     mode=Some(@fuwabox_kit.Required),
@@ -24,7 +24,7 @@ async test "resolve_cetas_shell_wrapper fails closed when Required and helper is
 ///|
 async test "resolve_cetas_shell_wrapper returns None when Disabled" {
   let fs = FakeFs()
-  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo" }
+  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo", }
   let wrapper = resolve_cetas_shell_wrapper(
     ctx~,
     mode=Some(@fuwabox_kit.Disabled),
@@ -40,7 +40,7 @@ async test "resolve_cetas_shell_wrapper wraps commands when FUWABOX_HELPER is av
     _ => return
   }
   let fs = FakeFs()
-  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo" }
+  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo", }
   let wrapper = resolve_cetas_shell_wrapper(
     ctx~,
     mode=Some(@fuwabox_kit.Required),
@@ -65,7 +65,7 @@ async test "resolve_cetas_shell_wrapper wraps commands when FUWABOX_HELPER is av
 ///|
 async test "resolve_cetas_shell_wrapper skips fuwabox on Windows in Auto mode" {
   let fs = FakeFs()
-  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo" }
+  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo", }
   let wrapper = resolve_cetas_shell_wrapper_for_platform(
     ctx~,
     mode=Some(@fuwabox_kit.Auto),
@@ -78,7 +78,7 @@ async test "resolve_cetas_shell_wrapper skips fuwabox on Windows in Auto mode" {
 ///|
 async test "resolve_cetas_shell_wrapper fails closed on Windows when Required" {
   let fs = FakeFs()
-  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo" }
+  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo", }
   let wrapper = resolve_cetas_shell_wrapper_for_platform(
     ctx~,
     mode=Some(@fuwabox_kit.Required),
