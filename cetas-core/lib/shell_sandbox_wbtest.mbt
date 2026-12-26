@@ -113,3 +113,80 @@ async test "resolve_sibling_fuwabox_helper finds binary next to argv0" {
     None,
   )
 }
+
+///|
+test "InProcessMacosFuwaboxWrapper compiles clean env + sandbox-exec SBPL" {
+  let ws = match @workspace.WorkspacePolicy::checked(root="/workspace/demo") {
+    Ok(w) => w
+    Err(err) => fail(err)
+  }
+  let wrapper = InProcessMacosFuwaboxWrapper::new(workspace=ws)
+  assert_eq(wrapper.wrapper_name(), "fuwabox")
+  let spec = @bash.ShellCommandSpec::for_sh(
+    "echo ok",
+    cwd=Some("/workspace/demo/sub"),
+  )
+  match wrapper.wrap_command(spec) {
+    Ok(wrapped) => {
+      assert_eq(wrapped.program, "/usr/bin/env")
+      assert_eq(wrapped.cwd, Some("/workspace/demo/sub"))
+      assert_eq(wrapped.args[0], "-i")
+      assert_true(wrapped.args[1].has_prefix("PATH=/opt/homebrew/bin:"))
+      assert_eq(wrapped.args[2], "/usr/bin/sandbox-exec")
+      assert_eq(wrapped.args[3], "-p")
+      let sbpl = wrapped.args[4]
+      assert_true(sbpl.contains("(allow process-exec)"))
+      assert_true(sbpl.contains("(deny network*)"))
+      assert_true(sbpl.contains("/workspace/demo/.git"))
+      assert_true(sbpl.contains("/workspace/demo/.env"))
+      assert_true(sbpl.contains("/workspace/demo/.env.local"))
+      assert_eq(wrapped.args[5], "--")
+      assert_eq(wrapped.args[6], "/bin/sh")
+      assert_eq(wrapped.args[7], "-c")
+      assert_eq(wrapped.args[8], "echo ok")
+    }
+    Err(err) => fail("expected in-process macos wrap to succeed: " + err)
+  }
+}
+
+///|
+test "InProcessMacosFuwaboxWrapper rejects escaping cwd fail-closed" {
+  let ws = match @workspace.WorkspacePolicy::checked(root="/workspace/demo") {
+    Ok(w) => w
+    Err(err) => fail(err)
+  }
+  let wrapper = InProcessMacosFuwaboxWrapper::new(workspace=ws)
+  let spec = @bash.ShellCommandSpec::for_sh("pwd", cwd=Some("/etc"))
+  assert_true(wrapper.wrap_command(spec) is Err(_))
+}
+
+///|
+async test "resolve_cetas_shell_wrapper uses in-process macOS Seatbelt without helper" {
+  let fs = FakeFs()
+  fs.files["/usr/bin/sandbox-exec"] = "stub"
+  fs.files["/usr/bin/env"] = "stub"
+  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo", }
+  let wrapper = resolve_cetas_shell_wrapper_for_platform(
+    ctx~,
+    mode=Some(@fuwabox_kit.Auto),
+    helper_exe=None,
+    is_windows=false,
+  )
+  match wrapper {
+    Some(w) => {
+      assert_eq(w.wrapper_name(), "fuwabox")
+      let spec = @bash.ShellCommandSpec::for_sh("echo hi", cwd=Some(ctx.cwd))
+      match w.wrap_command(spec) {
+        Ok(wrapped) => {
+          assert_eq(wrapped.program, "/usr/bin/env")
+          assert_eq(wrapped.args[2], "/usr/bin/sandbox-exec")
+        }
+        Err(err) => fail("expected in-process macOS wrap to succeed: " + err)
+      }
+    }
+    None =>
+      fail(
+        "expected in-process macOS Seatbelt wrapper when /usr/bin/sandbox-exec exists",
+      )
+  }
+}
