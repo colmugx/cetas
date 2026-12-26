@@ -2,7 +2,7 @@
 /// Extension-provided builtin scopes serialize for the API surface; the `Extra`
 /// tag is an extension-internal label, never a public scope name.
 test "skill scope labels serialize for the api surface" {
-  assert_eq(skill_scope_label(Repository), "repository")
+  assert_eq(skill_scope_label(Repository), "project")
   assert_eq(skill_scope_label(User), "user")
   assert_eq(skill_scope_label(Extra("builtin")), "extension")
 }

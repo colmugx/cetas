@@ -508,6 +508,7 @@ async fn NativeReplayReader::next_line(
 priv enum NativeReplayBlock {
   Text(kind~ : String, text~ : String)
   Tool(call_id~ : String, name~ : String, args~ : Json)
+  SkillActivation(name~ : String, failed~ : Bool, error~ : String)
 }
 
 ///|
@@ -675,7 +676,25 @@ fn replay_parse_message(json : Json) -> Result[NativeReplayMessage, String] {
         replay_is_memory_inbound(content) {
         []
       } else {
-        [NativeReplayBlock::Text(kind="user", text~)]
+        let (activations, residual) = parse_skill_activations(text)
+        if activations.is_empty() {
+          [NativeReplayBlock::Text(kind="user", text~)]
+        } else {
+          let blocks : Array[NativeReplayBlock] = []
+          for activation in activations {
+            blocks.push(
+              NativeReplayBlock::SkillActivation(
+                name=activation.name,
+                failed=activation.failed,
+                error=activation.error,
+              ),
+            )
+          }
+          if residual != "" {
+            blocks.push(NativeReplayBlock::Text(kind="user", text=residual))
+          }
+          blocks
+        }
       }
       Ok({ role, text, blocks, call_id: "", is_error: false, })
     }
@@ -1658,6 +1677,47 @@ fn replay_field_int(value : Json) -> Int32 {
 }
 
 ///|
+fn NativeReplayProjector::add_skill_activation(
+  self : NativeReplayProjector,
+  turn_id : String,
+  name : String,
+  failed : Bool,
+  error : String,
+) -> Unit {
+  let block = self.block
+  self.block += 1
+  if self.full || block < self.first || block >= self.first + self.limit {
+    return
+  }
+  let args = Json::object(Map::from_array([("name", Json::string(name))]))
+  let fields : Map[String, Json] = Map::from_array([
+    ("index", replay_int_json(block)),
+    ("kind", Json::string("tool")),
+    ("turnId", Json::string(turn_id)),
+    ("callId", Json::string("")),
+    ("name", Json::string("activate_skill")),
+    ("status", Json::string(if failed { "error" } else { "done" })),
+  ])
+  match self.mode {
+    Light => {
+      fields["argsBytes"] = replay_int_json(
+        @utf8.encode(args.stringify()).length(),
+      )
+      fields["resultBytes"] = replay_int_json(@utf8.encode(error).length())
+    }
+    Inline => {
+      self.set_args(fields, args, block)
+      self.set_payload(fields, "result", "resultRef", error, block)
+    }
+    Raw => {
+      fields["args"] = args
+      fields["result"] = Json::string(error)
+    }
+  }
+  ignore(self.accept(fields))
+}
+
+///|
 fn NativeReplayProjector::project(
   self : NativeReplayProjector,
   message : NativeReplayMessage,
@@ -1673,6 +1733,8 @@ fn NativeReplayProjector::project(
         self.add_text(kind, turn_id, text)
       NativeReplayBlock::Tool(call_id~, name~, args~) =>
         self.add_tool(turn_id, call_id, name, args)
+      NativeReplayBlock::SkillActivation(name~, failed~, error~) =>
+        self.add_skill_activation(turn_id, name, failed, error)
     }
   }
 }

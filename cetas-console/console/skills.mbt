@@ -1,9 +1,11 @@
 ///|
 /// `SkillScope` for the API surface: the `Extra` tag is an extension-internal
-/// label, so every extension-provided builtin serializes as "extension".
+/// label, so every extension-provided builtin serializes as "extension". The
+/// repository scope is host-facing "project", matching the `/skills` command
+/// and cetas-js's overlay vocabulary.
 fn skill_scope_label(scope : @skills.SkillScope) -> String {
   match scope {
-    Repository => "repository"
+    Repository => "project"
     User => "user"
     Extra(_) => "extension"
   }
