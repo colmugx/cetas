@@ -47,6 +47,7 @@ import {
   "colmugx/posoco-ext-astgrep@0.1.0",
   "colmugx/posoco-ext-webfetch@0.1.0",
   "colmugx/posoco-ext-bash@0.2.0",
+  "colmugx/fuwabox@0.1.1",
   "colmugx/posoco-ext-ps1@0.1.0",
   "colmugx/posoco-ext-skills@0.2.0",
   "colmugx/posoco-ext-pstack@0.2.0",
