@@ -136,6 +136,7 @@ async fn resolve_cetas_shell_wrapper_for_platform(
     workspace~,
     mode=resolved_mode,
     helper_exe=effective_helper,
+    env=[("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")],
   ) catch {
     err =>
       match resolved_mode {

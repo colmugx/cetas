@@ -50,9 +50,12 @@ export function bootstrapFuwaboxHelper(version: string): string | null {
     return null;
   }
   process.env.FUWABOX_HELPER = resolved;
-  // On Linux (15/15 conformance pass), default a bundled helper to fail-closed
-  // `required` unless the user explicitly opted out via CETAS_SANDBOX.
-  if (process.platform === "linux" && !process.env.CETAS_SANDBOX?.trim()) {
+  // On Linux (15/15) and macOS (10/10 conformance pass), default a bundled
+  // helper to fail-closed `required` unless the user opted out via CETAS_SANDBOX.
+  if (
+    (process.platform === "linux" || process.platform === "darwin") &&
+    !process.env.CETAS_SANDBOX?.trim()
+  ) {
     process.env.CETAS_SANDBOX = "required";
   }
   return resolved;
