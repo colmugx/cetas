@@ -112,12 +112,12 @@ async fn resolve_cetas_shell_wrapper_for_platform(
       @fuwabox_kit.Auto | @fuwabox_kit.Disabled => None
     }
   }
-  let effective_helper : String? = match helper_exe {
+  let explicit_helper : String? = match helper_exe {
     Some(p) if !p.trim().is_empty() => Some(p.trim().to_owned())
     _ =>
       match @env.get_env_vars().get("FUWABOX_HELPER") {
         Some(p) if !p.trim().is_empty() => Some(p.trim().to_owned())
-        _ => resolve_sibling_fuwabox_helper(ctx.fs, @env.args())
+        _ => None
       }
   }
   let workspace = match @workspace.WorkspacePolicy::checked(root=ctx.cwd) {
@@ -132,11 +132,24 @@ async fn resolve_cetas_shell_wrapper_for_platform(
         @fuwabox_kit.Auto | @fuwabox_kit.Disabled => None
       }
   }
+  // On macOS, compile Seatbelt SBPL profiles directly in-process via
+  // `colmugx/fuwabox` (linked into `cetas-core` / `libcetas_moon.a`) unless an
+  // explicit `helper_exe` or `FUWABOX_HELPER` override was provided.
+  if explicit_helper is None && has_inprocess_macos_seatbelt(ctx.fs) {
+    return Some(
+      InProcessMacosFuwaboxWrapper::new(workspace~)
+      as &@bash.ShellCommandWrapper,
+    )
+  }
+  let effective_helper : String? = match explicit_helper {
+    Some(p) => Some(p)
+    None => resolve_sibling_fuwabox_helper(ctx.fs, @env.args())
+  }
   @fuwabox_kit.resolve_fuwabox_wrapper(
     workspace~,
     mode=resolved_mode,
     helper_exe=effective_helper,
-    env=[("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")],
+    env=[("PATH", default_cetas_sandbox_path_env)],
   ) catch {
     err =>
       match resolved_mode {

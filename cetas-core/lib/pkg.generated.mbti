@@ -2,6 +2,7 @@
 package "colmugx/cetas-core/lib"
 
 import {
+  "colmugx/fuwabox",
   "colmugx/posoco",
   "colmugx/posoco-ext-askquestion",
   "colmugx/posoco-ext-bash",
@@ -439,6 +440,20 @@ pub(all) struct HostContext {
   cwd : String
   home : String
 }
+
+pub struct InProcessMacosFuwaboxWrapper {
+  workspace : @posoco-ext-workspace.WorkspacePolicy
+  sandbox_exec_path : String
+  env_bin_path : String
+  tmp_dir : String
+  network : @fuwabox.NetworkPolicy
+  env : Array[(String, String)]
+  extra_hidden_paths : Array[String]
+}
+pub fn InProcessMacosFuwaboxWrapper::new(workspace~ : @posoco-ext-workspace.WorkspacePolicy, sandbox_exec_path? : String, env_bin_path? : String, tmp_dir? : String, network? : @fuwabox.NetworkPolicy, env? : Array[(String, String)], extra_hidden_paths? : Array[String]) -> Self
+pub fn InProcessMacosFuwaboxWrapper::wrap_command(Self, @posoco-ext-bash.ShellCommandSpec) -> Result[@posoco-ext-bash.ShellCommandSpec, String]
+pub fn InProcessMacosFuwaboxWrapper::wrapper_name(Self) -> String
+pub impl @posoco-ext-bash.ShellCommandWrapper for InProcessMacosFuwaboxWrapper
 
 pub(all) struct LoginOutcome {
   provider_id : String
