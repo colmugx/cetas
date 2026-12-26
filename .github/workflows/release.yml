@@ -282,6 +282,28 @@ jobs:
           mkdir -p stage
           cp "_build/native/release/build/colmugx/cetas-run/main/main.exe" "stage/cetas-run"
 
+      # Build fuwabox-helper directly from the mooncakes.io dependency
+      # (colmugx/fuwabox) on Unix only; Windows skips fuwabox (future: fuwapod).
+      - name: build and collect fuwabox-helper (unix)
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fuwabox_dir=".mooncakes/colmugx/fuwabox"
+          test -d "$fuwabox_dir" || { echo "::error::missing $fuwabox_dir after moon update"; exit 1; }
+          (cd "$fuwabox_dir" && moon build src/helper --target native --release)
+          mkdir -p stage
+          cp "$fuwabox_dir/_build/native/release/build/helper/helper.exe" "stage/fuwabox-helper"
+          chmod 0755 "stage/fuwabox-helper"
+
+      - name: probe smoke fuwabox-helper (unix)
+        if: matrix.os != 'windows-latest'
+        working-directory: stage
+        run: |
+          out="$(./fuwabox-helper --probe)"
+          echo "$out"
+          echo "$out" | grep -q '"backend"' || { echo "::error::unexpected fuwabox-helper --probe output: $out"; exit 1; }
+
       - name: collect cetas-run (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -354,14 +376,15 @@ jobs:
 
       # Only the native cetas executable is ad-hoc signed on macOS.
       # ACP and Run ship unsigned; Windows cetas signing happens in native-windows.
-      - name: ad-hoc sign macOS cetas executable
+      - name: ad-hoc sign macOS cetas and fuwabox-helper executables
         if: matrix.os == 'macos-latest'
         shell: bash
         run: |
           set -euo pipefail
-          codesign --force --sign - stage/cetas
-          codesign --verify --strict --verbose=2 stage/cetas
+          codesign --force --sign - stage/cetas stage/fuwabox-helper
+          codesign --verify --strict --verbose=2 stage/cetas stage/fuwabox-helper
           stage/cetas --version
+          stage/fuwabox-helper --probe
 
       # Release body = the CHANGELOG section for this version. Section end is
       # the next VERSION heading (`## X.Y.Z (` or `## Unreleased`) — notes
@@ -380,6 +403,7 @@ jobs:
           tar -czf "cetas-acp-${{ matrix.target }}.tar.gz" cetas-acp
           tar -czf "cetas-run-${{ matrix.target }}.tar.gz" cetas-run
           tar -czf "cetas-${{ matrix.target }}.tar.gz" cetas
+          tar -czf "fuwabox-helper-${{ matrix.target }}.tar.gz" fuwabox-helper
 
       - name: package (Windows)
         if: matrix.os == 'windows-latest'

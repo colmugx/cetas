@@ -52,13 +52,15 @@ jobs:
       - name: release check (version sync gate)
         run: python3 scripts/release.py check
 
-      - name: download the dist asset
+      - name: download the dist and Unix fuwabox-helper assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "${RELEASE_TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
             --pattern 'cetas-js-dist.tar.gz' \
+            --pattern 'fuwabox-helper-darwin-arm64.tar.gz' \
+            --pattern 'fuwabox-helper-linux-x64.tar.gz' \
             --dir staging
 
       - name: stage npm package
@@ -82,6 +84,8 @@ jobs:
             "package/LICENSE" \
             "package/README.md" \
             "package/dist/cetas.js" \
+            "package/dist/native/darwin-arm64/fuwabox-helper" \
+            "package/dist/native/linux-x64/fuwabox-helper" \
             "package/package.json") <(echo "$listing") \
             || { echo "::error::unexpected files in the npm tarball"; exit 1; }
 
@@ -106,13 +110,15 @@ jobs:
       - name: release check (version sync gate)
         run: python3 scripts/release.py check
 
-      - name: download the dist asset
+      - name: download the dist and Unix fuwabox-helper assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "${RELEASE_TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
             --pattern 'cetas-js-dist.tar.gz' \
+            --pattern 'fuwabox-helper-darwin-arm64.tar.gz' \
+            --pattern 'fuwabox-helper-linux-x64.tar.gz' \
             --dir staging
 
       - name: setup node
