@@ -53,6 +53,16 @@ func (t Theme) Role(role, text string) string {
 	}
 	return text
 }
+
+// Tab renders one picker tab. The active tab is filled (bgCyan/black, as
+// cetas-js's ProviderTabStrip does); inactive tabs are muted.
+func (t Theme) Tab(label string, active bool) string {
+	text := " " + label + " "
+	if active {
+		return lipgloss.NewStyle().Bold(true).Background(lipgloss.Color("6")).Foreground(lipgloss.Color("0")).Render(text)
+	}
+	return t.Role("muted", text)
+}
 func (t Theme) Surface(kind, text string) string {
 	if t.FG == nil || t.BG == nil {
 		return text

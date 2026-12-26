@@ -196,6 +196,10 @@ type model struct {
 	authID             string
 	providerMethods    map[string][]string
 	dynamicCommands    map[string]registeredCommand
+	// skillNames is the composed catalog snapshot used to label `$name`
+	// mentions in the live transcript; replay derives the same rows from the
+	// persisted activation envelopes.
+	skillNames         map[string]bool
 	commandSession     string
 	nextCommandRequest int
 	// commandRequestInFlight is the request_id of the outstanding dynamic command;
@@ -335,7 +339,8 @@ func request(host runtimeHost, command string, args any) tea.Cmd {
 
 // installCompletion stacks candidates bottom-up: the best match sits on the row
 // nearest the composer and the cursor starts there, so up walks away into the
-// alternatives.
+// alternatives. The skills browser is a top-down list like cetas-js's overlay,
+// so it keeps the catalog order and starts on the first row.
 func (m *model) installCompletion(kind string, items, values []string) {
 	if len(items) == 0 {
 		return
@@ -344,6 +349,12 @@ func (m *model) installCompletion(kind string, items, values []string) {
 	m.modal = kind
 	m.modalItems = make([]string, count)
 	m.modalValues = make([]string, count)
+	if kind == "skills_browse" {
+		copy(m.modalItems, items)
+		copy(m.modalValues, values)
+		m.modalIndex = 0
+		return
+	}
 	for i := range items {
 		m.modalItems[count-1-i] = items[i]
 		m.modalValues[count-1-i] = values[i]

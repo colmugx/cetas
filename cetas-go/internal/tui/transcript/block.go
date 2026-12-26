@@ -374,6 +374,8 @@ func (b Block) callText(o Options, args map[string]any) string {
 		return askCallText(s, b.State, args, "asks")
 	case "answer_question":
 		return bullet + " " + s.title("answer") + " " + s.dim("· "+argText(args, "(no question id)", "question_id"))
+	case "activate_skill":
+		return bullet + " " + s.title("activated skill") + " " + argText(args, "(no skill)", "name")
 	case "exit_plan_mode":
 		head := bullet + " " + s.title("plan") + " " + argText(args, "(unnamed)", "name")
 		// Kept verbatim: this package has no Markdown renderer.
@@ -443,6 +445,12 @@ func (b Block) resultText(o Options, args map[string]any) string {
 		return b.notifyResult(s, args, content, failed)
 	case "answer_question":
 		return b.answerResult(o, args, content)
+	case "activate_skill":
+		head := s.bullet(b.State) + " " + s.title("activated skill") + " " + argText(args, "(no skill)", "name")
+		if failed && content != "" {
+			return head + "\n      " + s.muted(truncateRunes(content, previewChars))
+		}
+		return head
 	case "exit_plan_mode":
 		return b.planResult(o, args)
 	}

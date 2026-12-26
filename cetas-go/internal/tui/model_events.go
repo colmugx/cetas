@@ -46,6 +46,9 @@ func (m *model) submitEditor() tea.Cmd {
 	if strings.HasPrefix(value, "/") {
 		return m.command(value)
 	}
+	if name, ok := leadingSkillMention(value); ok && m.skillNames[name] {
+		m.appendActivatedSkill(name)
+	}
 	m.appendUser(value)
 	// @mentions resolve against the workspace and ride the staged set with pasted
 	// images; warnings surface as notices and the text mentions stay in the prompt
@@ -265,6 +268,15 @@ func (m *model) command(value string) tea.Cmd {
 		return request(m.host, "rewind_points", map[string]any{})
 	case "/skills":
 		return requestAs(m.host, "skills_browse", "skills", map[string]any{})
+	case "/status":
+		// The model manager extension owns status facts when it registers one;
+		// folded into command completion otherwise the host answers itself, as
+		// cetas-js does in runStatusCommand.
+		if _, ok := m.lookupCommand("status"); ok {
+			return m.invokeDynamicCommand(value)
+		}
+		m.protocolNotice(m.localStatusLine())
+		return nil
 	case "/compact":
 		return request(m.host, "session_compact", map[string]any{})
 	case "/pi":
@@ -329,6 +341,40 @@ func (m *model) command(value string) tea.Cmd {
 		return func() tea.Msg { return commandResult{name: "help", payload: json.RawMessage(`{"ok":true}`)} }
 	}
 	return m.invokeDynamicCommand(value)
+}
+
+// localStatusLine answers /status without an extension: the same
+// state/session/model triple cetas-js prints when no command claims status.
+func (m model) localStatusLine() string {
+	state := "ready"
+	if m.needsSetup {
+		state = "needs_setup"
+	} else if m.running {
+		state = "running"
+	}
+	session := m.session
+	if session == "" {
+		session = "none"
+	}
+	model := "unselected"
+	for _, slot := range m.modelSlots {
+		if !slot.Active {
+			continue
+		}
+		switch {
+		case slot.Label != "":
+			model = slot.Label
+		case slot.Model != "":
+			model = slot.Model
+		case slot.ID != "":
+			model = slot.ID
+		}
+		break
+	}
+	if model == "unselected" && m.surface.model != "" {
+		model = m.surface.model
+	}
+	return fmt.Sprintf("status: %s; session %s; model %s", state, session, model)
 }
 
 // The EventHub carries tool results as text and auth.login outcomes as structured

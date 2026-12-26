@@ -452,3 +452,56 @@ func TestRemotePeerTurnRendersUserPromptAndStreamingReply(t *testing.T) {
 		t.Fatalf("remote streaming reply did not settle: running=%v transcript=%#v", m.running, m.transcript)
 	}
 }
+
+func TestSkillsBrowserShowsScopeBadgesInCatalogOrder(t *testing.T) {
+	m := newModel()
+	m.host = &testHost{}
+	next, _ := m.Update(commandResult{name: "skills_browse", payload: json.RawMessage(`{"skills":[{"name":"alpha","description":"First","scope":"repository"},{"name":"beta","description":"Second","scope":"user"},{"name":"gamma","description":"Third","scope":"extension"}]}`)})
+	state := next.(model)
+	if state.modal != "skills_browse" || state.modalIndex != 0 || len(state.modalItems) != 3 {
+		t.Fatalf("browse picker: modal=%q index=%d items=%#v", state.modal, state.modalIndex, state.modalItems)
+	}
+	want := []string{"[project] alpha First", "[user] beta Second", "[extension] gamma Third"}
+	for i, item := range want {
+		if state.modalItems[i] != item {
+			t.Fatalf("item %d = %q, want %q", i, state.modalItems[i], item)
+		}
+	}
+	next, _ = state.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	if next.(model).modal != "" {
+		t.Fatal("q did not close the skills browser")
+	}
+}
+
+func TestStatusCommandFallsBackLocallyWithoutExtension(t *testing.T) {
+	m := newModel()
+	m.session = "s-1"
+	m.surface.model = "gpt-6"
+	m.command("/status")
+	found := false
+	for _, line := range m.transcript {
+		if strings.Contains(line, "status: ready; session s-1; model gpt-6") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("local /status line missing: %#v", m.transcript)
+	}
+}
+
+func TestStatusCommandRoutesToRegisteredExtension(t *testing.T) {
+	m := newModel()
+	host := &credentialsHost{}
+	m.host = host
+	m.session = "s-1"
+	m.dynamicCommands = map[string]registeredCommand{"status": {ID: "status"}}
+	m.commandSession = "s-1"
+	cmd := m.command("/status")
+	if cmd == nil {
+		t.Fatal("missing /status command")
+	}
+	_ = cmd()
+	if host.command != "invoke_command" {
+		t.Fatalf("registered /status was not invoked: %q", host.command)
+	}
+}

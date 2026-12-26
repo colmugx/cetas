@@ -212,12 +212,25 @@ func overlayPanelSize(width, height int) (int, int) {
 func (m model) overlayTitle() string {
 	title := m.modalPrompt
 	if title == "" {
-		title = map[string]string{"models": "Choose a model", "efforts": "Reasoning effort", "sessions": "Sessions", "providers": "Connect a provider", "login_methods": "Authentication method", "rewind": "Rewind", "skills_browse": "Skills", "experimental": "Experimental features"}[m.modal]
+		title = map[string]string{"models": "Choose a model", "efforts": "Reasoning effort", "sessions": "Sessions", "providers": "Connect a provider", "login_methods": "Authentication method", "rewind": "Rewind to a previous message", "skills_browse": "Agent Skills", "experimental": "Experimental features"}[m.modal]
 	}
 	if title == "" {
 		title = m.modal
 	}
 	return title
+}
+
+// modalFooter overrides the shared picker footer where the JS panel words it
+// differently; an empty result keeps the shared "↑↓ choose · ⏎ confirm · esc
+// cancel" line.
+func (m model) modalFooter() string {
+	switch m.modal {
+	case "models":
+		return "tab switch group · ↑↓ browse · ←→ effort · ⏎ confirm · esc close"
+	case "skills_browse":
+		return "↑↓ browse · enter/esc close · display only — activate with $name"
+	}
+	return ""
 }
 
 // Every input the picker render reads. Within one minute bucket the render is
@@ -278,9 +291,10 @@ func (m model) overlayPanel() (panel []string, left, top, width, height int) {
 		if m.modal == "models" {
 			// Fixed pane: the list length changes every keystroke, and a box
 			// that resized with it would jump and recentre.
-			panel = ui.PanelFixed(m.theme(), m.overlayTitle(), m.modalItems, m.modalIndex, pw, ph, 9)
+			header := m.modelPicker.Header(m.theme(), pw-4)
+			panel = ui.PanelFixed(m.theme(), m.overlayTitle(), header, m.modalItems, m.modalIndex, pw, ph, 9, m.modalFooter())
 		} else {
-			panel = ui.Panel(m.theme(), m.overlayTitle(), m.modalItems, m.modalIndex, pw, ph)
+			panel = ui.Panel(m.theme(), m.overlayTitle(), m.modalItems, m.modalIndex, pw, ph, m.modalFooter())
 		}
 	} else {
 		now := time.Now()

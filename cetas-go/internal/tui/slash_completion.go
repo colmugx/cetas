@@ -29,6 +29,7 @@ var nativeSlashCommands = []nativeSlashCommand{
 	{"/credentials", "Choose where credentials are stored", true},
 	{"/permission", "Set the permission mode", true},
 	{"/skills", "Browse installed skills", false},
+	{"/status", "Show Agent, session, model and manager status", false},
 	{"/compact", "Compact session context", false},
 	{"/pi", "Manage Pi extensions", true},
 	{"/peer", "Review held peer mail", true},

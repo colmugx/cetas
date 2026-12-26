@@ -135,10 +135,10 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.needsSetup = true
 			m.status = i18n.T("status.setup_choose_provider")
 			m.parkInitialPromptInComposer()
-			return m, tea.Batch(receive(m.feed), receiveErrors(m.host.Errors()), request(m.host, "providers", map[string]any{}))
+			return m, tea.Batch(receive(m.feed), receiveErrors(m.host.Errors()), request(m.host, "providers", map[string]any{}), request(m.host, "skills", map[string]any{}))
 		}
 		m.status = i18n.T("status.ready_lower")
-		return m, tea.Batch(receive(m.feed), receiveErrors(m.host.Errors()), request(m.host, "runtime_state", map[string]string{}), func() tea.Msg {
+		return m, tea.Batch(receive(m.feed), receiveErrors(m.host.Errors()), request(m.host, "runtime_state", map[string]string{}), request(m.host, "skills", map[string]any{}), func() tea.Msg {
 			return warmMarkdownMsg{}
 		})
 	case errorResult:
@@ -400,9 +400,15 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				Skills []struct {
 					Name        string `json:"name"`
 					Description string `json:"description"`
+					Scope       string `json:"scope"`
 				} `json:"skills"`
 			}
 			if json.Unmarshal(msg.payload, &data) == nil {
+				names := make(map[string]bool, len(data.Skills))
+				for _, v := range data.Skills {
+					names[v.Name] = true
+				}
+				m.skillNames = names
 				// A delayed skills catalog must not steal focus from an approval or an
 				// unrelated picker opened after the request was sent.
 				if m.modal != "" {
@@ -420,7 +426,13 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 					if msg.name == "skills" && !strings.Contains(strings.ToLower(v.Name), strings.ToLower(strings.TrimPrefix(m.completionToken, "$"))) {
 						continue
 					}
-					items = append(items, v.Name+" "+v.Description)
+					label := v.Name + " " + v.Description
+					if kind == "skills_browse" {
+						if badge := skillScopeBadge(v.Scope); badge != "" {
+							label = badge + " " + label
+						}
+					}
+					items = append(items, label)
 					values = append(values, v.Name)
 				}
 				m.installCompletion(kind, items, values)
@@ -439,7 +451,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.modalItems = nil
 				m.modalValues = nil
 				for _, point := range data.Points {
-					m.modalItems = append(m.modalItems, point.Preview)
+					m.modalItems = append(m.modalItems, point.Preview+"  ·  message #"+strconv.Itoa(point.MessageIndex))
 					m.modalValues = append(m.modalValues, strconv.Itoa(point.MessageIndex))
 				}
 				if len(m.modalItems) == 0 {
@@ -746,6 +758,14 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if m.modal != "" {
+			// The skills browser is display-only; `q` mirrors esc as in
+			// cetas-js/ui/skills-overlay.ts.
+			if m.modal == "skills_browse" && key == "q" {
+				m.modal = ""
+				m.modalItems = nil
+				m.modalValues = nil
+				return m, nil
+			}
 			if m.modalRequestID != "" {
 				switch key {
 				case "pgup", "pageup", "pgdown", "pagedown":

@@ -2,9 +2,13 @@
 package overlays
 
 import (
-	"github.com/colmugx/cetas/cetas-go/internal/i18n"
+	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/colmugx/cetas/cetas-go/internal/i18n"
+	ui "github.com/colmugx/cetas/cetas-go/internal/tui/components"
 )
 
 // maxQueryRunes bounds the fuzzy search query. A model query is a subsequence
@@ -18,10 +22,25 @@ type ModelSlot struct {
 	Label         string   `json:"label"`
 	Model         string   `json:"model"`
 	Provider      string   `json:"provider"`
+	Group         string   `json:"group"`
 	Active        bool     `json:"active"`
 	Efforts       []string `json:"efforts"`
 	DefaultEffort string   `json:"default_effort"`
 }
+
+// tab is the picker's grouping key. A provider-declared display group wins
+// over the provider id, matching cetas-js/ui/model-picker.ts: Magpie routing
+// groups and provider families ("custom", "zen", …) each get their own tab.
+func (s ModelSlot) tab() string {
+	if s.Group != "" {
+		return s.Group
+	}
+	if s.Provider != "" {
+		return s.Provider
+	}
+	return "unknown"
+}
+
 type ModelSelection struct{ ID, Effort string }
 type Models struct {
 	Slots      []ModelSlot
@@ -36,9 +55,9 @@ func NewModels(slots []ModelSlot) Models {
 	p := Models{Slots: slots, Tabs: []string{"All"}, cursors: map[int]int{}, efforts: map[string]int{}}
 	seen := map[string]bool{}
 	for i, s := range slots {
-		if s.Provider != "" && !seen[s.Provider] {
-			p.Tabs = append(p.Tabs, s.Provider)
-			seen[s.Provider] = true
+		if tab := s.tab(); !seen[tab] {
+			p.Tabs = append(p.Tabs, tab)
+			seen[tab] = true
 		}
 		for j, e := range s.Efforts {
 			if e == s.DefaultEffort {
@@ -96,10 +115,10 @@ func (p Models) Rows() []ModelSlot {
 	tab := p.tabIndex()
 	for _, s := range p.Slots {
 		if p.Query != "" {
-			if !fuzzy(s.Label+" "+s.Model+" "+s.Provider, p.Query) {
+			if !fuzzy(s.Label+" "+s.Model+" "+s.Provider+" "+s.Group, p.Query) {
 				continue
 			}
-		} else if tab > 0 && s.Provider != p.tabs()[tab] {
+		} else if tab > 0 && s.tab() != p.tabs()[tab] {
 			continue
 		}
 		rows = append(rows, s)
@@ -143,14 +162,72 @@ func (p Models) Labels() []string {
 	return labels
 }
 func (p Models) Title() string {
-	tabs := append([]string(nil), p.tabs()...)
-	at := p.tabIndex()
-	tabs[at] = "[" + tabs[at] + "]"
-	title := i18n.T("model.title") + strings.Join(tabs, "  ")
 	if p.Query != "" {
-		title = i18n.T("model.search_title") + p.Query
+		return i18n.T("model.search_title") + p.Query
 	}
-	return title
+	return i18n.T("model.select_title")
+}
+
+// Header is the line under the panel title: the tab strip while browsing, or
+// the match count while a fuzzy query is live, matching the two render paths
+// of cetas-js/ui/model-picker.ts. Narrow panels scroll the strip around the
+// active tab with `<` / `>` markers.
+func (p Models) Header(t ui.Theme, width int) []string {
+	if p.Query != "" {
+		count := len(p.Rows())
+		noun := "matches"
+		if count == 1 {
+			noun = "match"
+		}
+		return []string{t.Role("muted", fmt.Sprintf("%d %s", count, noun))}
+	}
+	tabs := p.tabs()
+	active := p.tabIndex()
+	labels := make([]string, len(tabs))
+	widths := make([]int, len(tabs))
+	for i, tab := range tabs {
+		labels[i] = t.Tab(tab, i == active)
+		widths[i] = ui.CachedWidth(labels[i])
+	}
+	total := len(labels) - 1
+	for _, w := range widths {
+		total += w
+	}
+	if total <= width {
+		return []string{strings.Join(labels, " ")}
+	}
+	available := max(4, width-2)
+	start, end := active, active+1
+	used := widths[active]
+	for start > 0 || end < len(labels) {
+		left, right := math.MaxInt, math.MaxInt
+		if start > 0 {
+			left = widths[start-1] + 1
+		}
+		if end < len(labels) {
+			right = widths[end] + 1
+		}
+		if used+min(left, right) > available {
+			break
+		}
+		if left <= right && start > 0 {
+			start--
+			used += left
+		} else if end < len(labels) {
+			used += right
+			end++
+		} else {
+			break
+		}
+	}
+	clipped := strings.Join(labels[start:end], " ")
+	if start > 0 {
+		clipped = "< " + clipped
+	}
+	if end < len(labels) {
+		clipped += " >"
+	}
+	return []string{clipped}
 }
 
 // Key returns false only for keys the containing modal must handle (close /

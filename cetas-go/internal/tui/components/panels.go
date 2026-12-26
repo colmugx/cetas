@@ -663,15 +663,21 @@ func ComposeOverlay(t Theme, base, panel []string, width, height int) []string {
 
 // The item pane is exactly `rows` lines, so the box never resizes or recentres
 // while the list changes under tabs or search.
-func PanelFixed(t Theme, title string, items []string, selected, width, height, rows int) []string {
+func PanelFixed(t Theme, title string, header, items []string, selected, width, height, rows int, footer string) []string {
 	width = max(1, width)
 	height = max(1, height)
 	if width < 4 || height < 3 {
 		return Bound([]string{title}, width, height)
 	}
-	rows = min(max(0, rows), height-4)
+	if footer == "" {
+		footer = panelFooterDefault
+	}
+	rows = min(max(0, rows), height-4-len(header))
 	inner := width - 4
 	out := []string{t.Role("muted", "╭"+strings.Repeat("─", width-2)+"╮"), "│ " + Pad(t.Role("brand", title), inner) + " │"}
+	for _, line := range header {
+		out = append(out, "│ "+Pad(line, inner)+" │")
+	}
 	painted := 0
 	if len(items) == 0 && rows > 0 {
 		out = append(out, "│ "+Pad(t.Role("muted", "(no matches)"), inner)+" │")
@@ -693,15 +699,20 @@ func PanelFixed(t Theme, title string, items []string, selected, width, height, 
 	for ; painted < rows; painted++ {
 		out = append(out, "│ "+Pad("", inner)+" │")
 	}
-	out = append(out, "│ "+Pad(t.Role("muted", "↑↓ choose · ⏎ confirm · esc cancel"), inner)+" │", t.Role("muted", "╰"+strings.Repeat("─", width-2)+"╯"))
+	out = append(out, "│ "+Pad(t.Role("muted", footer), inner)+" │", t.Role("muted", "╰"+strings.Repeat("─", width-2)+"╯"))
 	return out
 }
 
-func Panel(t Theme, title string, items []string, selected, width, height int) []string {
+const panelFooterDefault = "↑↓ choose · ⏎ confirm · esc cancel"
+
+func Panel(t Theme, title string, items []string, selected, width, height int, footer string) []string {
 	width = max(1, width)
 	height = max(1, height)
 	if width < 4 || height < 3 {
 		return Bound([]string{title}, width, height)
+	}
+	if footer == "" {
+		footer = panelFooterDefault
 	}
 	inner := width - 4
 	out := []string{t.Role("muted", "╭"+strings.Repeat("─", width-2)+"╮"), "│ " + Pad(t.Role("brand", title), inner) + " │"}
@@ -718,6 +729,6 @@ func Panel(t Theme, title string, items []string, selected, width, height int) [
 		}
 		out = append(out, "│ "+Pad(line, inner)+" │")
 	}
-	out = append(out, "│ "+Pad(t.Role("muted", "↑↓ choose · ⏎ confirm · esc cancel"), inner)+" │", t.Role("muted", "╰"+strings.Repeat("─", width-2)+"╯"))
+	out = append(out, "│ "+Pad(t.Role("muted", footer), inner)+" │", t.Role("muted", "╰"+strings.Repeat("─", width-2)+"╯"))
 	return out
 }

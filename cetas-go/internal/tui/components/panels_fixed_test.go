@@ -16,7 +16,7 @@ func TestPanelFixedKeepsGeometryAcrossListLengths(t *testing.T) {
 		for i := range items {
 			items[i] = string(rune('a' + i%26))
 		}
-		rows := PanelFixed(theme, "Model", items, count-1, 40, 30, 9)
+		rows := PanelFixed(theme, "Model", nil, items, count-1, 40, 30, 9, "")
 		heights[len(rows)]++
 		if len(rows) != 13 { // 4 chrome rows + fixed 9-row pane
 			t.Fatalf("count %d: panel height %d, want 13", count, len(rows))
@@ -27,7 +27,7 @@ func TestPanelFixedKeepsGeometryAcrossListLengths(t *testing.T) {
 			}
 		}
 	}
-	empty := PanelFixed(theme, "Model", nil, 0, 40, 30, 9)
+	empty := PanelFixed(theme, "Model", nil, nil, 0, 40, 30, 9, "")
 	if !rowHas(empty, "(no matches)") {
 		t.Fatal("empty list lost its no-matches hint")
 	}
@@ -35,7 +35,7 @@ func TestPanelFixedKeepsGeometryAcrossListLengths(t *testing.T) {
 	for i := range long {
 		long[i] = string(rune('a' + i%26))
 	}
-	windowed := PanelFixed(theme, "Model", long, 39, 40, 30, 9)
+	windowed := PanelFixed(theme, "Model", nil, long, 39, 40, 30, 9, "")
 	if !rowHas(windowed, "→ n") {
 		t.Fatal("selection at the list tail is not visible in the window")
 	}

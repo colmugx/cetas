@@ -108,3 +108,18 @@ func (m *model) fireCompletion() tea.Cmd {
 	}
 	return requestAs(m.host, "complete:"+m.completionInFlight+":"+command, command, args)
 }
+
+// skillScopeBadge labels a discovered skill with its discovery scope. Older
+// native builds spell the repository scope "repository" where cetas-js and the
+// extension command say "project"; both render as [project].
+func skillScopeBadge(scope string) string {
+	switch scope {
+	case "project", "repository":
+		return "[project]"
+	case "user":
+		return "[user]"
+	case "extension":
+		return "[extension]"
+	}
+	return ""
+}
