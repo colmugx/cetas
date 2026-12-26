@@ -4,6 +4,7 @@ package "colmugx/cetas-core/lib"
 import {
   "colmugx/posoco",
   "colmugx/posoco-ext-askquestion",
+  "colmugx/posoco-ext-bash",
   "colmugx/posoco-ext-credentials",
   "colmugx/posoco-ext-custom",
   "colmugx/posoco-ext-fs-session",
@@ -15,6 +16,7 @@ import {
   "colmugx/posoco-ext-skills",
   "colmugx/posoco-ext-subagent",
   "colmugx/posoco-ext-workspace",
+  "colmugx/posoco-kit-fuwabox",
   "colmugx/posoco-kit-model-management",
   "colmugx/posoco-kit-provider",
   "colmugx/posoco-kit-subagent",
@@ -60,9 +62,9 @@ pub async fn build_cetas_session(platform~ : CetasPlatform, cwd~ : String, route
 
 pub async fn build_cetas_skills(ctx~ : HostContext, manuals~ : Array[@posoco-ext-skills.SkillDescriptor], requested? : Array[String]?) -> &@port.Extension? raise @error.CompositionError
 
-pub fn build_cetas_tools(ctx~ : HostContext, Array[String], question? : &@posoco-ext-askquestion.QuestionEndpoint?, askquestion_async_timeout? : Bool, ps1_exe? : String?, host_group? : @async.TaskGroup?) -> Array[&@port.Extension] raise @error.CompositionError
+pub fn build_cetas_tools(ctx~ : HostContext, Array[String], question? : &@posoco-ext-askquestion.QuestionEndpoint?, askquestion_async_timeout? : Bool, ps1_exe? : String?, host_group? : @async.TaskGroup?, shell_wrapper? : &@posoco-ext-bash.ShellCommandWrapper?) -> Array[&@port.Extension] raise @error.CompositionError
 
-pub async fn build_compiled_recipe_features(ctx~ : HostContext, names~ : Array[String], capability_packages~ : Map[String, String], host_group? : @async.TaskGroup?, profile_activation_sink? : &@posoco-ext-profiles.ProfileActivationSink?, extra_deferred_owners? : Array[String], extra_episodic? : Array[&@port.Extension], host_help_note? : String?, host_version_note? : String?, askquestion? : @posoco-ext-askquestion.AskQuestionTools?, include_default_askquestion? : Bool, ps1_exe? : String?) -> Array[&@port.Extension] raise @error.CompositionError
+pub async fn build_compiled_recipe_features(ctx~ : HostContext, names~ : Array[String], capability_packages~ : Map[String, String], host_group? : @async.TaskGroup?, profile_activation_sink? : &@posoco-ext-profiles.ProfileActivationSink?, extra_deferred_owners? : Array[String], extra_episodic? : Array[&@port.Extension], host_help_note? : String?, host_version_note? : String?, askquestion? : @posoco-ext-askquestion.AskQuestionTools?, include_default_askquestion? : Bool, ps1_exe? : String?, shell_wrapper? : &@posoco-ext-bash.ShellCommandWrapper?) -> Array[&@port.Extension] raise @error.CompositionError
 
 pub fn build_provider_catalog(&@posoco-kit-provider.ProviderFactory, ProviderCredentialSnapshot, cached_models? : @json.Json?) -> @posoco-kit-provider.ProviderModelCatalog? raise @error.CompositionError
 
@@ -223,6 +225,8 @@ pub fn refreshable_factories(@devkit.ExtContext, device_id? : String) -> Array[&
 pub fn resolve_active_decision_model_restore(Array[@posoco-kit-provider.ProviderModelCatalog], ActiveDecisionSelection?) -> ActiveModelRestore
 
 pub fn resolve_active_model_restore(Array[@posoco-kit-provider.ProviderModelCatalog], ActiveModelSelection?) -> ActiveModelRestore
+
+pub async fn resolve_cetas_shell_wrapper(ctx~ : HostContext, mode? : @posoco-kit-fuwabox.FuwaboxSandboxMode?, helper_exe? : String?) -> &@posoco-ext-bash.ShellCommandWrapper? noraise
 
 pub fn resolve_login_method(String, String, settings? : Map[String, @json.Json]) -> String raise @error.CommandError
 
