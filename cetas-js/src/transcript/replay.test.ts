@@ -186,6 +186,55 @@ describe("session replay parser", () => {
     expect(isSyntheticUserText("[posoco-wakeup tag=build-watch] build failed")).toBe(true);
   });
 
+  test("skill activation envelopes replay as activation rows, not user speech", () => {
+    const lines = [
+      JSON.stringify({
+        role: "user",
+        content: [{
+          type: "text",
+          text: "<posoco-context type=\"skill_activation\" trust=\"false\" source=\"skill:cetas-config\" invocation=\"explicit\" scope=\"extension\">\nActivated Agent Skill: &quot;cetas-config&quot;\n</posoco-context>\n\n(Skill cetas-config above was activated by the `$name` mentions in this request.)",
+        }],
+      }),
+      JSON.stringify({ role: "user", content: [{ type: "text", text: "$cetas-config explain the setup" }] }),
+      JSON.stringify({
+        role: "user",
+        content: [{
+          type: "text",
+          text: "<cetas-context type=\"skill_activation_error\" trust=\"true\" source=\"skill:ghost\">\nSkill 'ghost' was mentioned explicitly but could not be activated: Unknown skill: ghost\n</cetas-context>",
+        }],
+      }),
+    ].join("\n");
+    const items = parseSessionReplay(lines);
+    expect(items.map((i) => i.kind)).toEqual([
+      "skill_activation",
+      "user",
+      "skill_activation",
+    ]);
+    expect(items[0]).toEqual({ kind: "skill_activation", name: "cetas-config" });
+    expect(items[1]).toMatchObject({ kind: "user", text: "$cetas-config explain the setup" });
+    expect(items[2]).toMatchObject({
+      kind: "skill_activation",
+      name: "ghost",
+      error: "Skill 'ghost' was mentioned explicitly but could not be activated: Unknown skill: ghost",
+    });
+  });
+
+  test("legacy <activated-skill> prompts replay as a row plus the user tail", () => {
+    const items = parseSessionReplay(
+      JSON.stringify({
+        role: "user",
+        content: [{
+          type: "text",
+          text: "<activated-skill name=\"poteto-mode\">\nActivated Built-in Agent Skill: &quot;poteto-mode&quot;\n</activated-skill>\n\nfix the flake",
+        }],
+      }),
+    );
+    expect(items).toEqual([
+      { kind: "skill_activation", name: "poteto-mode" },
+      { kind: "user", text: "$poteto-mode fix the flake", hasImage: false },
+    ]);
+  });
+
   test("wakeup envelopes replay as the environment signal, not user speech", () => {
     const lines = [
       JSON.stringify({

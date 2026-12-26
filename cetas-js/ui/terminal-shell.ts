@@ -829,6 +829,7 @@ export class TerminalShell {
     displayPrompt: string,
     echo: Component,
     images: readonly ImageAttachment[] = [],
+    prefixEcho: readonly Component[] = [],
   ): Promise<void> {
     const terminationBefore = this.terminationNotices;
     let submission: UserInputSubmission;
@@ -852,6 +853,7 @@ export class TerminalShell {
       return;
     }
     this.welcomeHeader.compact = true;
+    for (const component of prefixEcho) this.addTranscriptChild(component);
     if (submission.kind === "queued") {
       const bubble = new QueuedUserMessage(displayPrompt);
       this.queuedPrompts.push(bubble);
@@ -2648,11 +2650,10 @@ export class TerminalShell {
   }
 
   /**
-   * `$name [task…]` — user-invoked skill activation. Activation loads the
-   * SKILL.md body once (progressive disclosure) and embeds it in the turn's
-   * user message; the transcript keeps showing the raw mention, not the
-   * injected instructions. Runs as command (activation) then turn, which the
-   * application state machine guarantees are mutually exclusive.
+   * `$name [task…]` — user-invoked skill activation. The core explicit-mention
+   * hook injects the SKILL.md envelope before the model runs; this path only
+   * validates the name up front and shows the activation row in the live
+   * transcript.
    */
   private async submitSkillMention(input: string): Promise<void> {
     const match = /^\$(\S+)(?:\s+([\s\S]*))?$/.exec(input);
@@ -2661,7 +2662,6 @@ export class TerminalShell {
       return;
     }
     const name = match[1] as string;
-    const tail = (match[2] ?? "").trim();
     if (this.operationBusy) {
       this.addTranscriptChild(errorNotice(`$${name} waits until the running turn ends`));
       return;
@@ -2671,7 +2671,7 @@ export class TerminalShell {
       return;
     }
     this.commandLock.acquire(`activating skill ${name}`);
-    let instructions: string | undefined;
+    let activated = false;
     try {
       const outcome = parseSkillActivation(
         await this.requireApp().invokeCommand("skills", JSON.stringify({ action: "activate", name })),
@@ -2680,23 +2680,35 @@ export class TerminalShell {
         this.addTranscriptChild(errorNotice(`$${name}: ${outcome.reason}`));
         return;
       }
-      instructions = outcome.instructions;
+      activated = true;
     } catch (error: unknown) {
       this.addTranscriptChild(errorNotice(`$${name} failed: ${errorMessage(error)}`));
       return;
     } finally {
       this.commandLock.release();
     }
-    if (instructions === undefined) return;
-    const prompt =
-      `<activated-skill name="${escapeXml(name)}">\n${instructions}\n</activated-skill>\n\n` +
-      (tail.length > 0 ? tail : "Follow the activated skill's instructions.");
+    if (!activated) return;
     await this.submitApplicationInput(
       this.requireApp(),
-      prompt,
+      input,
       input,
       new UserMessage(input),
+      [],
+      [this.activatedSkillRow(name)],
     );
+  }
+
+  private activatedSkillRow(name: string, error?: string): ToolRow {
+    const row = new ToolRow(
+      "activate_skill",
+      `skill:${name}`,
+      { name },
+      this.cwd,
+      () => this.tui.requestRender(),
+      "activate_skill",
+    );
+    row.setResult(error ?? "", error !== undefined, { summary: name });
+    return row;
   }
 
   /** Display-only skills browser: catalog metadata + discovery scope. */
@@ -3076,6 +3088,12 @@ export class TerminalShell {
         case "wakeup":
           result.push(new DeferredTranscriptComponent(() => systemNotice(`◌ wakeup envelope · ${item.text}`), item.text));
           break;
+        case "skill_activation":
+          result.push(new DeferredTranscriptComponent(
+            () => this.activatedSkillRow(item.name, item.error),
+            () => ["activate_skill", item.name, item.error ?? ""].join("\n"),
+          ));
+          break;
         case "reasoning":
           result.push(new DeferredTranscriptComponent(() => new ThinkingComponent(item.text, "finalized"), item.text));
           break;
@@ -3129,6 +3147,9 @@ export class TerminalShell {
           // Restored environment signal — visually distinct from a user
           // message so a replayed wakeup turn never looks hand-typed.
           components.push(systemNotice(`◌ wakeup envelope · ${item.text}`));
+          break;
+        case "skill_activation":
+          components.push(this.activatedSkillRow(item.name, item.error));
           break;
         case "reasoning":
           components.push(new ThinkingComponent(item.text, "finalized"));
@@ -3927,15 +3948,6 @@ function parseObserverEventLenient(parsed: unknown): { event: CetasEvent } | { s
       skipped: `malformed ${eventTypeTag(parsed)}: ${message.slice(0, 80)}`,
     };
   }
-}
-
-/** Escape `& < > "` for safe XML embedding (skill names in prompts). */
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 /**

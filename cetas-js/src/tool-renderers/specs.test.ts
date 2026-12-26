@@ -185,6 +185,32 @@ describe("unified invariant — result line 1 = bullet + title + primary", () =>
 
 });
 
+describe("activate_skill row", () => {
+  test("call and result show the friendly title and the skill name", () => {
+    const renderer = pickToolRenderer("activate_skill");
+    const ctx = makeCtx({ toolName: "activate_skill", args: { name: "cetas-config" } });
+    expect(renderCall(renderer, ctx)).toContain("● activated skill cetas-config");
+    const rendered = renderResult(
+      renderer,
+      { content: "Activated Agent Skill: \"cetas-config\"\n…", isError: false, structured: { summary: "cetas-config" } },
+      ctx,
+    );
+    expect(firstLine(rendered)).toContain("● activated skill cetas-config");
+    // The structured summary repeats the primary arg; the row stays one line.
+    expect(rendered.trim().split("\n")).toHaveLength(1);
+  });
+
+  test("failure keeps the error preview", () => {
+    const rendered = renderResult(
+      pickToolRenderer("activate_skill"),
+      { content: "Unknown skill: nope", isError: true },
+      makeCtx({ toolName: "activate_skill", args: { name: "nope" } }),
+    );
+    expect(rendered).toContain("activated skill nope");
+    expect(rendered).toContain("Unknown skill: nope");
+  });
+});
+
 describe("hook renderers stay intact", () => {
   test("ask_question: question head plus option list", () => {
     const renderer = pickToolRenderer("ask_question");

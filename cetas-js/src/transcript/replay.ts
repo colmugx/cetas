@@ -10,10 +10,12 @@
  */
 
 import { isRecord, textOfContent } from "./message-content.ts";
+import { parseSkillActivationText } from "./skill-activation.ts";
 
 export type ReplayItem =
   | { kind: "user"; text: string; hasImage: boolean }
   | { kind: "wakeup"; text: string }
+  | { kind: "skill_activation"; name: string; error?: string }
   | { kind: "reasoning"; text: string }
   | { kind: "assistant"; text: string }
   | {
@@ -38,6 +40,7 @@ export type ReplayItem =
 // envelope (`[posoco-wakeup tag=… …]`) that admits an extension-requested turn.
 // Context and recall are skipped; wakeup is displayed as an environment signal.
 const ENVELOPE_PREFIX = /^<[A-Za-z][A-Za-z0-9-]*-context(?=[\s>])/;
+const HOST_ACTIVATION_PREFIX = /^<activated-skill(?=[\s>])/;
 const LEGACY_MEMORY_LEAD = /^##\s+Memory\b/;
 // Keep in sync with posoco's MEMORY_INBOUND_LEAD.
 const MEMORY_INBOUND_LEAD =
@@ -52,6 +55,7 @@ export function isSyntheticUserText(text: string): boolean {
   const trimmed = text.trimStart();
   return (
     ENVELOPE_PREFIX.test(trimmed) ||
+    HOST_ACTIVATION_PREFIX.test(trimmed) ||
     LEGACY_MEMORY_LEAD.test(trimmed) ||
     trimmed.startsWith(MEMORY_INBOUND_LEAD) ||
     isWakeupEnvelopeText(trimmed)
@@ -82,6 +86,20 @@ export function parseSessionReplay(jsonl: string): ReplayItem[] {
           // Environment signal, not user speech: replay shows it, but never
           // as a hand-typed prompt.
           items.push({ kind: "wakeup", text });
+          break;
+        }
+        const activation = parseSkillActivationText(text);
+        if (activation !== undefined) {
+          for (const event of activation.activations) {
+            items.push(
+              event.error === undefined
+                ? { kind: "skill_activation", name: event.name }
+                : { kind: "skill_activation", name: event.name, error: event.error },
+            );
+          }
+          if (activation.residualUserText.length > 0) {
+            items.push({ kind: "user", text: activation.residualUserText, hasImage });
+          }
           break;
         }
         if (isSyntheticUserText(text)) break;

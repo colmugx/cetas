@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { join } from "node:path";
 
 import type { CetasHostConfig } from "./types.ts";
 
@@ -192,6 +193,7 @@ export function buildCetasHostConfig(
 ): CetasHostConfig {
   const cwd = overrides.cwd ?? process.cwd();
   const home = overrides.home ?? homedir();
+  process.env.PI_CODING_AGENT_DIR ??= join(home, ".cetas");
   return {
     cwd,
     // 0 = unbounded: the loop ends when the model stops calling tools or the

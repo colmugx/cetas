@@ -140,4 +140,11 @@ export const TOOL_ROW_SPECS: Record<string, ToolRowSpec> = {
   edit: editSpec,
   glob: globSpec,
   grep: grepSpec,
+  activate_skill: {
+    title: "activated skill",
+    primary: [{ keys: ["name"], fallback: "(no skill)" }],
+    // The structured summary repeats the name already shown in the primary
+    // arg; the row stays one line on success.
+    summarize: () => "",
+  },
 };
