@@ -214,7 +214,7 @@ if (nodeBundle) {
         dts: MOONBIT_DTS,
       }),
       process.platform === "darwin" ? nodeKeychainAsset : unsupportedKeychainAsset,
-      hasBundledFuwaboxHelper() ? nodeFuwaboxAsset : unsupportedFuwaboxAsset,
+      nodeFuwaboxAsset,
     ],
   });
   if (!result.success) {

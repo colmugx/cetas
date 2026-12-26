@@ -54,13 +54,41 @@ pub fn cetas_tool_names() -> Array[String] {
 }
 
 ///|
-/// Resolve a fail-closed Fuwabox command wrapper for Cetas `bash` execution.
-/// Controlled by `mode` (or `CETAS_SANDBOX` env var: `auto` | `required` | `off`)
-/// and `helper_exe` (or `FUWABOX_HELPER` env var, defaulting to `fuwabox-helper`).
-pub async fn resolve_cetas_shell_wrapper(
+/// Resolve a `fuwabox-helper` binary sitting next to the current executable
+/// (`argv[0]`) so native hosts (`cetas-go`, `cetas-acp`) discover a co-installed
+/// helper directly in `cetas-core` without Go-layer or shell bootstrap code.
+async fn resolve_sibling_fuwabox_helper(
+  fs : &@workspace.WorkspaceFs,
+  args : Array[String],
+) -> String? noraise {
+  if args.is_empty() {
+    return None
+  }
+  let argv0 = args[0].trim().to_owned()
+  match argv0.rev_find("/") {
+    Some(idx) => {
+      let candidate = if idx == 0 {
+        "/fuwabox-helper"
+      } else {
+        argv0[:idx].to_owned() + "/fuwabox-helper"
+      }
+      let exists = fs.exists(candidate) catch { _ => false }
+      if exists {
+        Some(candidate)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+///|
+async fn resolve_cetas_shell_wrapper_for_platform(
   ctx~ : HostContext,
   mode~ : @fuwabox_kit.FuwaboxSandboxMode? = None,
   helper_exe~ : String? = None,
+  is_windows~ : Bool,
 ) -> &@bash.ShellCommandWrapper? noraise {
   let resolved_mode = match mode {
     Some(m) => m
@@ -69,6 +97,28 @@ pub async fn resolve_cetas_shell_wrapper(
   }
   if resolved_mode == @fuwabox_kit.Disabled {
     return None
+  }
+  // Windows uses PowerShell (`ps1`) and will integrate Fuwapod rather than
+  // local Fuwabox; skip Fuwabox in Auto mode and fail closed if Required.
+  if is_windows {
+    return match resolved_mode {
+      @fuwabox_kit.Required =>
+        Some(
+          @fuwabox_kit.FailClosedCommandWrapper::new(
+            "fuwabox is not supported on Windows; use fuwapod instead",
+          )
+          as &@bash.ShellCommandWrapper,
+        )
+      @fuwabox_kit.Auto | @fuwabox_kit.Disabled => None
+    }
+  }
+  let effective_helper : String? = match helper_exe {
+    Some(p) if !p.trim().is_empty() => Some(p.trim().to_owned())
+    _ =>
+      match @env.get_env_vars().get("FUWABOX_HELPER") {
+        Some(p) if !p.trim().is_empty() => Some(p.trim().to_owned())
+        _ => resolve_sibling_fuwabox_helper(ctx.fs, @env.args())
+      }
   }
   let workspace = match @workspace.WorkspacePolicy::checked(root=ctx.cwd) {
     Ok(ws) => ws
@@ -85,7 +135,7 @@ pub async fn resolve_cetas_shell_wrapper(
   @fuwabox_kit.resolve_fuwabox_wrapper(
     workspace~,
     mode=resolved_mode,
-    helper_exe~,
+    helper_exe=effective_helper,
   ) catch {
     err =>
       match resolved_mode {
@@ -97,6 +147,23 @@ pub async fn resolve_cetas_shell_wrapper(
         @fuwabox_kit.Auto | @fuwabox_kit.Disabled => None
       }
   }
+}
+
+///|
+/// Resolve a fail-closed Fuwabox command wrapper for Cetas `bash` execution.
+/// Controlled by `mode` (or `CETAS_SANDBOX` env var: `auto` | `required` | `off`)
+/// and `helper_exe` (or `FUWABOX_HELPER` env var, sibling binary, or `PATH`).
+pub async fn resolve_cetas_shell_wrapper(
+  ctx~ : HostContext,
+  mode~ : @fuwabox_kit.FuwaboxSandboxMode? = None,
+  helper_exe~ : String? = None,
+) -> &@bash.ShellCommandWrapper? noraise {
+  resolve_cetas_shell_wrapper_for_platform(
+    ctx~,
+    mode~,
+    helper_exe~,
+    is_windows=shell_platform_is_windows(),
+  )
 }
 
 ///|
