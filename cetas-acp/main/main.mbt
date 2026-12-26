@@ -37,7 +37,8 @@ async fn main {
     (
       args[1] == "--probe" ||
       args[1] == "--run" ||
-      args[1] == "--experimental-linux-run"
+      args[1] == "--experimental-linux-run" ||
+      args[1] == "--experimental-macos-run"
     ) {
     @fuwabox_rt.run_cli(args)
     return

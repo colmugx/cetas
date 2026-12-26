@@ -32,7 +32,7 @@ import {
   "colmugx/posoco-ext-webfetch@0.1.0",
   "colmugx/posoco-ext-bash@0.2.0",
   "colmugx/posoco-kit-fuwabox@0.1.0",
-  "colmugx/fuwabox@0.1.1",
+  "colmugx/fuwabox@0.1.2",
   "colmugx/posoco-ext-ps1@0.1.0",
   "colmugx/posoco-ext-skills@0.2.0",
   "colmugx/posoco-ext-handoff@0.1.0",
