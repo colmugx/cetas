@@ -13,8 +13,36 @@
 const CETAS_ACP_VERSION = "0.15.0"
 
 ///|
+fn resolve_self_helper_exe(argv0 : String, cwd : String) -> String {
+  let trimmed = argv0.trim().to_owned()
+  if trimmed.has_prefix("/") || !trimmed.contains("/") {
+    trimmed
+  } else if cwd.has_suffix("/") {
+    cwd + trimmed
+  } else {
+    cwd + "/" + trimmed
+  }
+}
+
+///|
 async fn main {
-  if @env.args().contains("--version") {
+  let args = @env.args()
+  // Pure MoonBit single-binary Fuwabox self-dispatch: handle `--__fuwabox-helper`,
+  // Linux bwrap stage-2 `--inner-exec`, or direct `--probe`/`--run` invocations
+  // before entering ACP stdio mode.
+  if @fuwabox_rt.maybe_dispatch_self(args) {
+    return
+  }
+  if args.length() >= 2 &&
+    (
+      args[1] == "--probe" ||
+      args[1] == "--run" ||
+      args[1] == "--experimental-linux-run"
+    ) {
+    @fuwabox_rt.run_cli(args)
+    return
+  }
+  if args.contains("--version") {
     println("cetas-acp \{CETAS_ACP_VERSION}")
     return
   }
@@ -22,6 +50,20 @@ async fn main {
   let cwd = match @env.current_dir() {
     Some(dir) => dir
     None => "."
+  }
+  if !@cetas_core.shell_platform_is_windows() {
+    match @env.get_env_var("FUWABOX_HELPER") {
+      Some(p) if !p.trim().is_empty() => ()
+      _ =>
+        match args.get(0) {
+          Some(self_exe) if !self_exe.trim().is_empty() =>
+            @env.set_env_var(
+              "FUWABOX_HELPER",
+              resolve_self_helper_exe(self_exe, cwd),
+            )
+          _ => ()
+        }
+    }
   }
   let mcp_mode : @mcp.LoadMode = match @env.get_env_var("CETAS_MCP_MODE") {
     Some("eager") => @mcp.LoadMode::Eager
