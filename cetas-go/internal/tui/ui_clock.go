@@ -66,6 +66,12 @@ func (m model) nextUIWake(now time.Time) time.Time {
 	if !bar.dragging && !bar.hover && bar.hideAt.After(now) {
 		consider(bar.hideAt)
 	}
+	if !m.exitConfirmAt.IsZero() {
+		consider(m.exitConfirmAt.Add(exitConfirmWindow))
+	}
+	if direction := m.transcriptSelectionScrollDirection(); m.transcriptSelectionCanScroll(direction) {
+		consider(now.Add(transcriptSelectionAutoScrollInterval))
+	}
 	return due
 }
 func (m *model) scheduleUIClock(now time.Time) tea.Cmd {

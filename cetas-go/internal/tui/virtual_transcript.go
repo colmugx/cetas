@@ -749,6 +749,14 @@ func (m *model) refreshTranscript() {
 		}
 		top, bottom = nextTop, nextBottom
 	}
+	// A drag held at an edge can be moved by a layout correction during the
+	// mount pass; re-anchor its focus to the pointer's current screen row so the
+	// painted selection always ends on the visible edge.
+	if selection := m.document.selection; selection.active && selection.dragging {
+		if point, ok := m.transcriptPointAt(selection.pointerX, selection.pointerY); ok {
+			m.document.selection.focus = point
+		}
+	}
 	lines, base, start, end := m.mountTranscriptWindow(v, count, mount, top, bottom)
 	v.first = start
 	v.end = end

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -306,5 +307,112 @@ func TestMouseSelectionMultilineAndSpacerRows(t *testing.T) {
 	m.handleTranscriptMouse(release(region.X+2, region.Y+2))
 	if copied != "cdef\nuvw" {
 		t.Fatalf("gap row leaked into clipboard: %q", copied)
+	}
+}
+
+func autoScrollFixture(t *testing.T) *model {
+	t.Helper()
+	blocks := make([]string, 40)
+	for i := range blocks {
+		blocks[i] = fmt.Sprintf("row-%02d", i)
+	}
+	m := interactionModel(t, 40, 12, blocks...)
+	m.scrollTranscript(-1 << 20)
+	v := m.virtualScroll
+	if v.top != 0 || v.totalRows() <= v.height {
+		t.Fatalf("fixture must overflow at the top: top=%d rows=%d height=%d", v.top, v.totalRows(), v.height)
+	}
+	return m
+}
+
+func TestTranscriptDragAutoScrollsDownAtViewportEdge(t *testing.T) {
+	m := autoScrollFixture(t)
+	region := m.transcriptRegion()
+	copied := ""
+	m.document.onCopy = func(text string) tea.Cmd { copied = text; return nil }
+
+	m.handleTranscriptMouse(click(region.X, region.Y))
+	m.handleTranscriptMouse(drag(region.X, region.Y+region.Height-1))
+	if dir := m.transcriptSelectionScrollDirection(); dir != 1 {
+		t.Fatalf("bottom-edge drag direction = %d, want 1", dir)
+	}
+	if due := m.nextUIWake(time.Now()); due.IsZero() {
+		t.Fatal("bottom-edge drag did not arm an auto-scroll wakeup")
+	}
+	beforeTop := m.virtualScroll.top
+	next, _ := m.Update(clockTick(time.Now()))
+	updated := next.(model)
+	m = &updated
+	if m.virtualScroll.top != beforeTop+1 {
+		t.Fatalf("clock tick scrolled top %d -> %d, want +1", beforeTop, m.virtualScroll.top)
+	}
+	if got := m.document.selection.end().row; got != m.virtualScroll.top+region.Height-1 {
+		t.Fatalf("selection focus did not follow the scrolled edge: row=%d top=%d", got, m.virtualScroll.top)
+	}
+	for i := 0; i < 3; i++ {
+		if !m.autoScrollTranscriptSelection() {
+			t.Fatal("auto-scroll stopped before the document edge")
+		}
+	}
+	lastBlock := m.virtualScroll.indexAt(m.virtualScroll.top + region.Height - 1)
+	if !m.document.selection.active {
+		t.Fatal("auto-scroll cleared the active selection")
+	}
+	m.handleTranscriptMouse(release(region.X, region.Y+region.Height-1))
+	if !strings.Contains(copied, fmt.Sprintf("row-%02d", lastBlock)) {
+		t.Fatalf("release copied %q without the scrolled-to block %d", copied, lastBlock)
+	}
+	if m.document.selection.active || m.document.selection.dragging {
+		t.Fatal("release kept the selection or drag state")
+	}
+}
+
+func TestTranscriptDragAutoScrollsUpAndStopsAtBoundary(t *testing.T) {
+	blocks := make([]string, 40)
+	for i := range blocks {
+		blocks[i] = fmt.Sprintf("row-%02d", i)
+	}
+	m := interactionModel(t, 40, 12, blocks...)
+	v := m.virtualScroll
+	region := m.transcriptRegion()
+	if !v.followEnd || v.top == 0 {
+		t.Fatalf("fixture must start at a scrolled end: top=%d follow=%v", v.top, v.followEnd)
+	}
+	m.handleTranscriptMouse(click(region.X, region.Y+region.Height-1))
+	if !m.document.selection.active {
+		t.Fatal("bottom-row press did not start a selection at the tail")
+	}
+	m.handleTranscriptMouse(drag(region.X, region.Y))
+	if dir := m.transcriptSelectionScrollDirection(); dir != -1 {
+		t.Fatalf("top-edge drag direction = %d, want -1", dir)
+	}
+	top := v.top
+	if !m.autoScrollTranscriptSelection() {
+		t.Fatal("upward edge drag did not scroll")
+	}
+	if v.top >= top || v.followEnd {
+		t.Fatalf("upward auto-scroll top %d -> %d follow=%v", top, v.top, v.followEnd)
+	}
+	if !m.document.selection.active || m.document.selection.focus.row != v.top {
+		t.Fatalf("upward auto-scroll lost the selection focus: active=%v focus=%d top=%d",
+			m.document.selection.active, m.document.selection.focus.row, v.top)
+	}
+
+	m.handleTranscriptMouse(drag(region.X, region.Y+region.Height-1))
+	maxTop := max(0, v.totalRows()-v.height)
+	for i := 0; i < 1000 && v.top < maxTop; i++ {
+		if !m.autoScrollTranscriptSelection() {
+			t.Fatal("downward auto-scroll stopped before the document edge")
+		}
+	}
+	if v.top != maxTop {
+		t.Fatalf("auto-scroll did not reach the end: top=%d max=%d", v.top, maxTop)
+	}
+	if m.transcriptSelectionCanScroll(1) || m.autoScrollTranscriptSelection() {
+		t.Fatal("auto-scroll kept scrolling past the document edge")
+	}
+	m.handleTranscriptMouse(release(region.X, region.Y+region.Height-1))
+	if dir := m.transcriptSelectionScrollDirection(); dir != 0 {
+		t.Fatalf("released drag kept auto-scroll direction %d", dir)
 	}
 }

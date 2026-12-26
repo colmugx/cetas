@@ -16,6 +16,10 @@ import (
 // permanent column on a wide conversation.
 const transcriptScrollbarHideDelay = time.Second
 
+// Drag selection scrolls one row per tick while the pointer rests on or beyond
+// a viewport edge, matching pi-tui's 50 ms selection auto-scroll cadence.
+const transcriptSelectionAutoScrollInterval = 50 * time.Millisecond
+
 // transcriptPoint is a document coordinate: a logical transcript row as
 // resolved by the Fenwick height tree, and a display column in terminal cells.
 // Rows are absolute, so a drag can span blocks that are not mounted.
@@ -135,6 +139,10 @@ func (l *liveMarkdown) liveCut(raw string) int {
 type transcriptSelection struct {
 	anchor, focus transcriptPoint
 	active        bool
+	// dragging and the last pointer position are set by motion events so the
+	// UI clock can keep scrolling while the pointer rests at a viewport edge.
+	dragging           bool
+	pointerX, pointerY int
 }
 
 func (s transcriptSelection) start() transcriptPoint {
@@ -367,6 +375,60 @@ func (m *model) transcriptPointAt(x, y int) (transcriptPoint, bool) {
 	return transcriptPoint{row: clampInt(row, 0, total-1), col: col}, true
 }
 
+// transcriptSelectionScrollDirection reports the edge direction of an active
+// drag, or 0 when the pointer is inside the viewport or a modal owns input.
+func (m *model) transcriptSelectionScrollDirection() int {
+	v := m.virtualScroll
+	selection := m.document.selection
+	if v == nil || !selection.active || !selection.dragging ||
+		m.modal != "" || m.modalRequestID != "" || m.sessionPickerFocused() {
+		return 0
+	}
+	region := m.transcriptRegion()
+	switch {
+	case selection.pointerY <= region.Y:
+		return -1
+	case selection.pointerY >= region.Y+region.Height-1:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (m *model) transcriptSelectionCanScroll(direction int) bool {
+	v := m.virtualScroll
+	if v == nil || direction == 0 {
+		return false
+	}
+	maxTop := max(0, v.totalRows()-v.height)
+	if direction < 0 {
+		return v.top > 0
+	}
+	return v.top < maxTop
+}
+
+// autoScrollTranscriptSelection advances the viewport one row for a drag held
+// at an edge and moves the selection focus with the newly exposed row. It never
+// uses scrollTranscript, which intentionally drops a selection on manual wheel
+// scrolling.
+func (m *model) autoScrollTranscriptSelection() bool {
+	direction := m.transcriptSelectionScrollDirection()
+	if !m.transcriptSelectionCanScroll(direction) {
+		return false
+	}
+	v := m.virtualScroll
+	maxTop := max(0, v.totalRows()-v.height)
+	v.top = clampInt(v.top+direction, 0, maxTop)
+	v.followEnd = v.top >= maxTop
+	selection := &m.document.selection
+	if point, ok := m.transcriptPointAt(selection.pointerX, selection.pointerY); ok {
+		selection.focus = point
+	}
+	m.touchTranscriptScrollbar()
+	m.refreshTranscript()
+	return true
+}
+
 // handleTranscriptMouse implements pi-tui's transcript hit target for the
 // virtual document: left-button character selection, release-triggered copy
 // and auto-scrollbar dragging. Wheel and non-left buttons stay with the parent.
@@ -458,6 +520,8 @@ func (m *model) transcriptMouseDrag(x, y int) (tea.Cmd, bool) {
 		return nil, true
 	}
 	selection.focus = point
+	selection.dragging = true
+	selection.pointerX, selection.pointerY = x, y
 	m.refreshTranscript()
 	return nil, true
 }

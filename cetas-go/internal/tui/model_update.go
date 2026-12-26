@@ -94,9 +94,12 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.warmMarkdown()
 		return m, nil
 	case clockTick:
+		now := time.Time(msg)
 		m.surface.frame = (m.surface.frame + 1) % 10
-		m.expireSurface(time.Time(msg))
-		m.surface.activities.expire(time.Time(msg))
+		m.expireSurface(now)
+		m.surface.activities.expire(now)
+		m.expireExitConfirm(now)
+		m.autoScrollTranscriptSelection()
 		return m, nil
 
 	case tea.BackgroundColorMsg:
@@ -734,7 +737,7 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.turnOutcome, m.turnOutcomeDetail = "", ""
 		}
 		if key == "ctrl+c" {
-			return m, tea.Quit
+			return m, m.handleExitInterrupt(time.Now())
 		}
 		if key == "ctrl+l" {
 			// Manual repair for a terminal that dropped our cells (lock screen,

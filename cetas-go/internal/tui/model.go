@@ -189,13 +189,13 @@ type model struct {
 	pendingSessionCmd tea.Cmd
 	// pendingAskReject settles an unsupported ui.request with a typed cancellation
 	// once the event pump can issue commands.
-	pendingAskReject   string
-	nextPicker         string
-	lastEscape         time.Time
-	pendingProvider    string
-	authID             string
-	providerMethods    map[string][]string
-	dynamicCommands    map[string]registeredCommand
+	pendingAskReject string
+	nextPicker       string
+	lastEscape       time.Time
+	pendingProvider  string
+	authID           string
+	providerMethods  map[string][]string
+	dynamicCommands  map[string]registeredCommand
 	// skillNames is the composed catalog snapshot used to label `$name`
 	// mentions in the live transcript; replay derives the same rows from the
 	// persisted activation envelopes.
@@ -219,8 +219,12 @@ type model struct {
 	presentedError  string
 	clockGeneration uint64
 	clockDue        time.Time
-	showThinking    bool
-	showTools       bool
+	// A first ctrl+c arms the two-press exit confirmation; the prior status is
+	// restored if the window expires without a second press.
+	exitConfirmAt         time.Time
+	exitConfirmPrevStatus string
+	showThinking          bool
+	showTools             bool
 	// lastProgramStatus dedupes OSC 7501 reports: one frame per state change.
 	lastProgramStatus string
 	// focused tracks terminal focus reporting (Ghostty-class terminals):
