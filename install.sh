@@ -17,7 +17,7 @@ Usage: install.sh [options]
   -y, --yes         skip confirmation (for automated installs)
   -h, --help        print this help
 
-macOS arm64 and Linux x64: installs cetas, cetas-acp, cetas-run.
+macOS arm64 and Linux x64: installs cetas, cetas-acp, cetas-run, fuwabox-helper.
 Windows x64 (Git Bash/MSYS2): installs those three .exe files plus cetas_moon.dll.
 For native Windows PowerShell use install.ps1 instead.
 
@@ -109,8 +109,8 @@ if [[ "$os" == windows ]]; then
   files=(cetas.exe cetas-acp.exe cetas-run.exe cetas_moon.dll)
   assets=(cetas-windows-x64.zip)
 else
-  files=(cetas cetas-acp cetas-run)
-  assets=("cetas-$TARGET.tar.gz" "cetas-acp-$TARGET.tar.gz" "cetas-run-$TARGET.tar.gz")
+  files=(cetas cetas-acp cetas-run fuwabox-helper)
+  assets=("cetas-$TARGET.tar.gz" "cetas-acp-$TARGET.tar.gz" "cetas-run-$TARGET.tar.gz" "fuwabox-helper-$TARGET.tar.gz")
 fi
 
 # Fail before asking for approval if this version has no package for the host.
