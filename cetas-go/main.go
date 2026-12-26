@@ -143,7 +143,6 @@ func main() {
 	// boot and tens of MiB under load; 64 MiB leaves full transcript headroom
 	// while bounding the growth the default GOGC pacing would allow.
 	debug.SetMemoryLimit(64 << 20)
-	bootstrapFuwaboxHelper()
 	args := os.Args[1:]
 	home, homeErr := os.UserHomeDir()
 	if homeErr != nil {

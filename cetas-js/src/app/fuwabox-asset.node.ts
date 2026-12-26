@@ -1,13 +1,27 @@
 /**
- * Fuwabox helper binary location for the Node/npm bundle: the helper ships
- * beside `dist/cetas.js` in the same package directory.
+ * Fuwabox helper binary location for the Node/npm bundle:
+ * - Windows does not use local fuwabox (future: fuwapod), so return null.
+ * - Unix npm packages stage per-platform helpers under
+ *   `dist/native/<platform>-<arch>/fuwabox-helper`, with fallback to an
+ *   adjacent `dist/fuwabox-helper` for local builds.
  */
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export function fuwaboxHelperAssetPath(): string | null {
-  const name =
-    process.platform === "win32" ? "fuwabox-helper.exe" : "fuwabox-helper";
-  const candidate = join(import.meta.dir, name);
-  return existsSync(candidate) ? candidate : null;
+  if (process.platform === "win32") {
+    return null;
+  }
+  const dir =
+    typeof import.meta.dir === "string"
+      ? import.meta.dir
+      : dirname(fileURLToPath(import.meta.url));
+  const target = `${process.platform}-${process.arch}`;
+  const platformCandidate = join(dir, "native", target, "fuwabox-helper");
+  if (existsSync(platformCandidate)) {
+    return platformCandidate;
+  }
+  const adjacentCandidate = join(dir, "fuwabox-helper");
+  return existsSync(adjacentCandidate) ? adjacentCandidate : null;
 }
