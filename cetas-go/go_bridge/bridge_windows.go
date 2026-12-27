@@ -127,3 +127,6 @@ func callSubmit(buf []byte) int32 {
 	runtime.KeepAlive(buf)
 	return int32(n)
 }
+
+// MaybeDispatchFuwabox is a no-op on Windows (Fuwabox is Unix-only).
+func MaybeDispatchFuwabox(args []string) {}

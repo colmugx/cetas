@@ -72,3 +72,47 @@ func TestPiRuntimeSubcommandsAreNotExposed(t *testing.T) {
 		t.Fatalf("runtime leaked into /pi: %#v", reply.Lines)
 	}
 }
+
+func TestExperimentalSandboxOnByDefaultAndPreservesBunSetting(t *testing.T) {
+	home := t.TempDir()
+	enabled, err := sandboxEnabled(home)
+	if err != nil || !enabled {
+		t.Fatalf("Sandbox should be ON by default: %v %v", enabled, err)
+	}
+	if _, err = os.Stat(experimentalSettingsPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("read wrote settings: %v", err)
+	}
+	if err = setBunGuestEnabled(home, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = setSandboxEnabled(home, false); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err = sandboxEnabled(home)
+	if err != nil || enabled {
+		t.Fatalf("Sandbox should be disabled: %v %v", enabled, err)
+	}
+	bunOn, err := bunGuestEnabled(home)
+	if err != nil || !bunOn {
+		t.Fatalf("bun_runtime was clobbered by sandbox toggle: %v %v", bunOn, err)
+	}
+	if err = setSandboxEnabled(home, true); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err = sandboxEnabled(home)
+	if err != nil || !enabled {
+		t.Fatalf("Sandbox should be enabled: %v %v", enabled, err)
+	}
+	supervisor := &piSupervisor{home: home}
+	out, err := supervisor.experimentalCommand(context.Background(), map[string]any{"action": "sandbox_disable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state experimentalReply
+	if err = json.Unmarshal(out, &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.SandboxEnabled {
+		t.Fatalf("expected sandbox_enabled=false after sandbox_disable: %+v", state)
+	}
+}

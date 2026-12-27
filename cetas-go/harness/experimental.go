@@ -4,16 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"unicode/utf8"
 )
 
 // Experimental features are a separate native capability surface. Managing
 // Pi packages never installs or enables a JavaScript runtime.
 type experimentalReply struct {
-	Installed bool     `json:"installed"`
-	Enabled   bool     `json:"enabled"`
-	Version   string   `json:"version"`
-	Lines     []string `json:"lines,omitempty"`
+	Installed        bool     `json:"installed"`
+	Enabled          bool     `json:"enabled"`
+	Version          string   `json:"version"`
+	SandboxEnabled   bool     `json:"sandbox_enabled"`
+	SandboxSupported bool     `json:"sandbox_supported"`
+	Lines            []string `json:"lines,omitempty"`
 }
 
 type experimentalRequest struct {
@@ -91,6 +94,22 @@ func (s *piSupervisor) experimentalCommand(ctx context.Context, args any) (json.
 		}
 		s.host.activity("runtime:bun", "Bun Runtime", "succeeded", "Disabled; restart required", 0, 0)
 		response.Lines = []string{"Bun Runtime disabled for new sessions.", "Restart Cetas to replace an existing Pi guest."}
+	case "sandbox_enable":
+		if runtime.GOOS == "windows" {
+			response.Lines = []string{"Fuwabox Sandbox is not yet supported on Windows; skipped."}
+			break
+		}
+		if err = setSandboxEnabled(home, true); err != nil {
+			return nil, err
+		}
+		response.Lines = []string{"Fuwabox Sandbox enabled for new sessions.", "Restart Cetas to apply the change to the active session."}
+	case "sandbox_disable":
+		if err = setSandboxEnabled(home, false); err != nil {
+			return nil, err
+		}
+		response.Lines = []string{"Fuwabox Sandbox disabled for new sessions.", "Restart Cetas to apply the change to the active session."}
+	case "sandbox_unsupported":
+		response.Lines = []string{"Fuwabox Sandbox is not yet supported on Windows; skipped."}
 	default:
 		return nil, fmt.Errorf("unknown experimental action %q", req.Action)
 	}
@@ -99,6 +118,11 @@ func (s *piSupervisor) experimentalCommand(ctx context.Context, args any) (json.
 		return nil, err
 	}
 	response.Enabled, err = bunGuestEnabled(home)
+	if err != nil {
+		return nil, err
+	}
+	response.SandboxSupported = runtime.GOOS != "windows"
+	response.SandboxEnabled, err = sandboxEnabled(home)
 	if err != nil {
 		return nil, err
 	}

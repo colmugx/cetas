@@ -17,6 +17,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
+	bridge "github.com/colmugx/cetas/cetas-go/go_bridge"
 	"github.com/colmugx/cetas/cetas-go/harness"
 	"github.com/colmugx/cetas/cetas-go/internal/tui"
 )
@@ -137,6 +138,7 @@ func parseCLI(args []string) (parsedCLI, error) {
 }
 
 func main() {
+	bridge.MaybeDispatchFuwabox(os.Args)
 	// Soft Go-side ceiling: the GC paces harder as the heap approaches it
 	// instead of doubling freely, which keeps the resident set tight under
 	// long sessions without any startup cost. Live heap is single-digit MiB at
@@ -250,6 +252,11 @@ func runTUI(opts tui.LaunchOptions) {
 	final, err := tea.NewProgram(tui.NewWithOptions(startup, version, opts), tea.WithFPS(60), tea.WithColorProfile(profile), tea.WithFilter(startupInputFilter(profile, env))).Run()
 	if presentation, ok := final.(interface{ Close() }); ok {
 		presentation.Close()
+	}
+	if err == nil {
+		if reporter, ok := final.(interface{ SessionID() string }); ok {
+			fmt.Fprintln(os.Stdout, tui.Farewell(reporter.SessionID()))
+		}
 	}
 	cancel()
 	if host := active.Load(); host != nil {

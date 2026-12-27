@@ -12,7 +12,8 @@ import (
 )
 
 type experimentalSettings struct {
-	BunRuntime bool `json:"bun_runtime"`
+	BunRuntime bool  `json:"bun_runtime"`
+	Sandbox    *bool `json:"sandbox,omitempty"`
 }
 
 func experimentalSettingsPath(home string) string {
@@ -32,16 +33,7 @@ func readExperimentalSettings(home string) (experimentalSettings, error) {
 	}
 	return cfg, nil
 }
-func bunGuestEnabled(home string) (bool, error) {
-	cfg, err := readExperimentalSettings(home)
-	return cfg.BunRuntime, err
-}
-func setBunGuestEnabled(home string, enabled bool) error {
-	cfg, err := readExperimentalSettings(home)
-	if err != nil {
-		return err
-	}
-	cfg.BunRuntime = enabled
+func writeExperimentalSettings(home string, cfg experimentalSettings) error {
 	body, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -67,6 +59,36 @@ func setBunGuestEnabled(home string, enabled bool) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+func bunGuestEnabled(home string) (bool, error) {
+	cfg, err := readExperimentalSettings(home)
+	return cfg.BunRuntime, err
+}
+func setBunGuestEnabled(home string, enabled bool) error {
+	cfg, err := readExperimentalSettings(home)
+	if err != nil {
+		return err
+	}
+	cfg.BunRuntime = enabled
+	return writeExperimentalSettings(home, cfg)
+}
+func sandboxEnabled(home string) (bool, error) {
+	cfg, err := readExperimentalSettings(home)
+	if err != nil {
+		return true, err
+	}
+	if cfg.Sandbox == nil {
+		return true, nil
+	}
+	return *cfg.Sandbox, nil
+}
+func setSandboxEnabled(home string, enabled bool) error {
+	cfg, err := readExperimentalSettings(home)
+	if err != nil {
+		return err
+	}
+	cfg.Sandbox = &enabled
+	return writeExperimentalSettings(home, cfg)
 }
 func verifyBunBinary(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

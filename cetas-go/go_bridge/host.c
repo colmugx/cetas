@@ -665,3 +665,30 @@ void cetas_heap_stats_file(const char *path) {
 #endif
     fclose(out);
 }
+
+#if defined(__linux__)
+extern int32_t fuwabox_apply_inner_hardening(void);
+
+int32_t cetas_fuwabox_inner_exec(int argc, char **argv) {
+    if (argc <= 0 || argv == NULL || argv[0] == NULL) {
+        const char msg[] = "cetas: --inner-exec missing payload\n";
+        (void)write(2, msg, sizeof(msg) - 1);
+        _exit(1);
+    }
+    if (fuwabox_apply_inner_hardening() != 0) {
+        const char msg[] = "cetas: fail-closed: failed to install inner hardening\n";
+        (void)write(2, msg, sizeof(msg) - 1);
+        _exit(1);
+    }
+    execvp(argv[0], argv);
+    const char msg[] = "cetas: --inner-exec execvp failed\n";
+    (void)write(2, msg, sizeof(msg) - 1);
+    _exit(127);
+}
+#elif !CETAS_WINDOWS
+int32_t cetas_fuwabox_inner_exec(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    return -1;
+}
+#endif

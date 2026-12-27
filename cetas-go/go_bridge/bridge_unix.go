@@ -22,9 +22,45 @@ int32_t cetas_host_wait_event(void);
 int32_t cetas_host_wake(void);
 int32_t cetas_host_event_wake_stage(void);
 int32_t cetas_host_event_wake_errno(void);
+int32_t cetas_fuwabox_inner_exec(int argc, char **argv);
 */
 import "C"
-import "unsafe"
+import (
+	"os"
+	"unsafe"
+)
+
+func init() {
+	MaybeDispatchFuwabox(os.Args)
+}
+
+// MaybeDispatchFuwabox handles Linux bubblewrap Stage 2
+// (`--inner-exec -- <program> [args...]`) before any runtime or task group
+// starts, keeping Stage 2 inside the cetas binary without a sidecar.
+func MaybeDispatchFuwabox(args []string) {
+	if len(args) < 2 || args[1] != "--inner-exec" {
+		return
+	}
+	sep := -1
+	for i := 2; i < len(args); i++ {
+		if args[i] == "--" {
+			sep = i
+			break
+		}
+	}
+	if sep < 0 || sep+1 >= len(args) {
+		_, _ = os.Stderr.WriteString("cetas: --inner-exec requires `-- <program> [args...]`\n")
+		os.Exit(1)
+	}
+	payload := args[sep+1:]
+	cArgs := make([]*C.char, len(payload)+1)
+	for i, arg := range payload {
+		cArgs[i] = C.CString(arg)
+	}
+	cArgs[len(payload)] = nil
+	_ = C.cetas_fuwabox_inner_exec(C.int(len(payload)), (**C.char)(unsafe.Pointer(&cArgs[0])))
+	os.Exit(1)
+}
 
 func callBoot()                 { C.cetas_host_boot() }
 func callRun() int32            { return int32(C.cetas_host_infra_run()) }

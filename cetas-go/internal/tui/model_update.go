@@ -614,23 +614,37 @@ func (m model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.name == "experimental_status" {
 			var result struct {
-				Installed bool   `json:"installed"`
-				Enabled   bool   `json:"enabled"`
-				Version   string `json:"version"`
+				Installed        bool   `json:"installed"`
+				Enabled          bool   `json:"enabled"`
+				Version          string `json:"version"`
+				SandboxEnabled   bool   `json:"sandbox_enabled"`
+				SandboxSupported bool   `json:"sandbox_supported"`
 			}
 			if json.Unmarshal(msg.payload, &result) == nil {
 				m.modal = "experimental"
 				m.modalPrompt = "Experimental features"
 				m.modalIndex = 0
-				if !result.Installed {
-					m.modalItems = []string{"Install Bun Runtime (Currently not installed)"}
-					m.modalValues = []string{"prepare"}
-				} else if result.Enabled {
-					m.modalItems = []string{"Disable Bun Runtime (Currently ON)"}
-					m.modalValues = []string{"disable"}
+				m.modalItems = nil
+				m.modalValues = nil
+				if !result.SandboxSupported {
+					m.modalItems = append(m.modalItems, "Fuwabox Sandbox (Unsupported on Windows)")
+					m.modalValues = append(m.modalValues, "sandbox_unsupported")
+				} else if result.SandboxEnabled {
+					m.modalItems = append(m.modalItems, "Disable Fuwabox Sandbox (Currently ON)")
+					m.modalValues = append(m.modalValues, "sandbox_disable")
 				} else {
-					m.modalItems = []string{"Enable Bun Runtime (Currently OFF)"}
-					m.modalValues = []string{"enable"}
+					m.modalItems = append(m.modalItems, "Enable Fuwabox Sandbox (Currently OFF)")
+					m.modalValues = append(m.modalValues, "sandbox_enable")
+				}
+				if !result.Installed {
+					m.modalItems = append(m.modalItems, "Install Bun Runtime (Currently not installed)")
+					m.modalValues = append(m.modalValues, "prepare")
+				} else if result.Enabled {
+					m.modalItems = append(m.modalItems, "Disable Bun Runtime (Currently ON)")
+					m.modalValues = append(m.modalValues, "disable")
+				} else {
+					m.modalItems = append(m.modalItems, "Enable Bun Runtime (Currently OFF)")
+					m.modalValues = append(m.modalValues, "enable")
 				}
 			}
 		}
