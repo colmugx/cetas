@@ -9,6 +9,11 @@ import {
   "moonbitlang/core/async",
 }
 
+#cfg(target = "native")
+import {
+  "colmugx/fuwabox/runtime" @fuwabox_rt,
+}
+
 pkgtype(kind: "executable")
 
 supported_targets = "+native +wasm"
@@ -20,5 +25,10 @@ options(
     "moonbitlang/core/async",
     "moonbitlang/core/async/stdio",
   ],
-  targets: { "exit.native.mbt": [ "native" ], "exit.wasm.mbt": [ "wasm" ] },
+  targets: {
+    "exit.native.mbt": [ "native" ],
+    "exit.wasm.mbt": [ "wasm" ],
+    "fuwabox_dispatch.native.mbt": [ "native" ],
+    "fuwabox_dispatch.wasm.mbt": [ "wasm" ],
+  },
 )

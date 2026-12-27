@@ -61,6 +61,9 @@ async fn startup_failure(message : String, usage~ : Bool = false) -> Unit {
 ///|
 async fn main {
   let args = @env.args()
+  if maybe_dispatch_fuwabox(args) {
+    return
+  }
   let argv : Array[String] = []
   for i = 1; i < args.length(); i = i + 1 {
     argv.push(args[i])

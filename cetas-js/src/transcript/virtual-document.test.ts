@@ -269,3 +269,73 @@ describe("AltScreen native selection fallback prevention", () => {
     expect(document.getSelectedSourceText()).toBeUndefined();
   });
 });
+
+describe("drag selection edge auto-scroll", () => {
+  const makeFixture = () => {
+    const source = new Container();
+    for (let i = 0; i < 100; i++) {
+      const item: SearchableComponent = {
+        render: () => ["message " + i, "line", "line"],
+        invalidate() {},
+        getSearchText: () => "message " + i,
+      };
+      source.addChild(item);
+    }
+    let view: TranscriptScrollView | undefined;
+    const document = new VirtualTranscriptDocument(source, () => 80, () => 6,
+      () => ({ top: view?.scrollTop ?? 0, followEnd: view?.isFollowingEnd ?? false }));
+    view = new TranscriptScrollView(document);
+    view.scrollTo(0, { disableFollow: true });
+    const copied: string[] = [];
+    document.attachCopy(text => { copied.push(text); });
+    const layout = () => (document as any)[Symbol.for("@earendil-works/pi-tui/layout-node")]();
+    layout();
+    view.updateLayout(document.stats.logicalRows, 6, () => {});
+    const mouse = (type: string, button: string, x: number, y: number) =>
+      ({ type, button, x, y, screenX: x, screenY: y, width: 80, height: 6 }) as never;
+    return { view, document, copied, layout, mouse };
+  };
+
+  test("a drag held below the viewport clamps to the edge and scrolls", () => {
+    const { view, document, copied, mouse } = makeFixture();
+    view.handleMouse(mouse("press", "left", 0, 0));
+    view.handleMouse(mouse("drag", "left", 0, 20));
+    expect(document.getSelectedSourceText()).toBe("message 0\n\nmessage 1");
+    (view as any).autoScrollSelection();
+    expect(view.scrollTop).toBe(1);
+    expect(document.getSelectedSourceText()).toBe("message 0\n\nmessage 1\n\nmessage 2");
+    for (let i = 0; i < 3; i++) (view as any).autoScrollSelection();
+    expect(view.scrollTop).toBe(4);
+    expect(document.getSelectedSourceText()).toContain("message 3");
+    view.handleMouse(mouse("release", "left", 0, 5));
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain("message 0");
+    expect(copied[0]).toContain("message 3");
+    expect(copied[0]).not.toContain("message 4");
+    expect((view as any).selectionAutoScrollTimer).toBeUndefined();
+  });
+
+  test("a drag held at the top edge scrolls upward and stops on release or reset", () => {
+    const { view, document, copied, layout, mouse } = makeFixture();
+    view.scrollTo(150, { disableFollow: true });
+    layout();
+    view.updateLayout(document.stats.logicalRows, 6, () => {});
+    view.handleMouse(mouse("press", "left", 0, 3));
+    view.handleMouse(mouse("drag", "left", 0, 0));
+    expect(document.getSelectedSourceText()).toBe("message 50\n\nmessage 51");
+    (view as any).autoScrollSelection();
+    expect(view.scrollTop).toBe(149);
+    expect(document.getSelectedSourceText()).toBe("message 49\n\nmessage 50\n\nmessage 51");
+    view.handleMouse(mouse("release", "left", 0, 0));
+    expect(copied[0]).toContain("message 49");
+    expect((view as any).selectionAutoScrollTimer).toBeUndefined();
+
+    view.handleMouse(mouse("press", "left", 0, 0));
+    view.handleMouse(mouse("drag", "left", 0, 5));
+    const beforeReset = view.scrollTop;
+    document.reset();
+    (view as any).autoScrollSelection();
+    expect(view.scrollTop).toBe(beforeReset);
+    expect((view as any).selectionAutoScrollTimer).toBeUndefined();
+  });
+});

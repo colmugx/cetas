@@ -13,6 +13,11 @@ import type { Channel, PackageManager } from "../src/app/version.ts";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { enableCetasWorkflows, workflowsEnabled } from "../src/app/workflow-delivery.ts";
+import {
+  isFuwaboxPlatformSupported,
+  readExperimentalSandboxEnabled,
+  setExperimentalSandboxEnabled,
+} from "../src/app/experimental-settings.ts";
 import { openWorkflowBoard, closeWorkflowBoards, hasOpenWorkflowBoards } from "./workflow-board-server.ts";
 import { homedir } from "node:os";
 import {
@@ -149,6 +154,14 @@ import { AboveAutocompleteEditor } from "./above-autocomplete-editor.ts";
 import { projectProgramStatus, classifyRequestStatus } from "./program-status.ts";
 
 const identity = (value: string): string => value;
+
+const EXIT_CONFIRM_WINDOW_MS = 2_000;
+
+/** Terminal farewell printed after the TUI restores the main screen. */
+export function formatFarewell(sessionId: string): string {
+  const session = sessionId.trim().length === 0 ? t("exit.no_session") : sessionId;
+  return tf("exit.farewell", { session });
+}
 
 /**
  * TUI keybinding and input conventions, surfaced through the forme
@@ -388,6 +401,12 @@ export class TerminalShell {
   private shutdownPromise?: Promise<void>;
   /** Graceful-shutdown watchdog; fires forceExit when the drain stalls. */
   private forceExitTimer?: ReturnType<typeof setTimeout>;
+  /** First Ctrl+C arms this timestamp; the second press within the window exits. */
+  private exitConfirmAt?: number;
+  private exitConfirmTimer?: ReturnType<typeof setTimeout>;
+  private exitConfirmStatusShown = false;
+  /** Terminal farewell prints once after the TUI has restored the main screen. */
+  private farewellPrinted = false;
   /** Force exit runs once; the graceful chain defers to it afterwards. */
   private exitDelivered = false;
   /** Set by stopForHostFault: the surface is gone and must not repaint. */
@@ -890,6 +909,62 @@ export class TerminalShell {
   }
 
   /**
+   * User-requested interrupt (Ctrl+C / SIGINT): the first press arms a short
+   * confirmation window, the second exits. While a shutdown drain is already
+   * pending, another interrupt keeps the existing force-exit escalation.
+   */
+  requestExitInterrupt(): void {
+    if (this.hostFaultStopped) return;
+    if (this.shutdownPromise !== undefined) {
+      this.clearExitConfirm();
+      this.requestShutdown(0);
+      return;
+    }
+    const now = Date.now();
+    if (this.exitConfirmAt !== undefined && now - this.exitConfirmAt <= EXIT_CONFIRM_WINDOW_MS) {
+      this.clearExitConfirm();
+      this.requestShutdown(0);
+      return;
+    }
+    this.exitConfirmAt = now;
+    if (this.exitConfirmTimer !== undefined) clearTimeout(this.exitConfirmTimer);
+    this.exitConfirmTimer = setTimeout(() => {
+      this.exitConfirmTimer = undefined;
+      if (this.exitConfirmAt === undefined) return;
+      this.exitConfirmAt = undefined;
+      if (this.exitConfirmStatusShown) {
+        this.exitConfirmStatusShown = false;
+        if (!this.commandBusy) this.clearCommandStatus();
+      }
+    }, EXIT_CONFIRM_WINDOW_MS);
+    this.exitConfirmTimer.unref?.();
+    if (this.tui instanceof TuiAltScreen) {
+      this.tui.flash(t("status.exit_confirm"), EXIT_CONFIRM_WINDOW_MS);
+    } else if (!this.commandBusy) {
+      this.setCommandStatus(t("status.exit_confirm"));
+      this.exitConfirmStatusShown = true;
+    }
+  }
+
+  private clearExitConfirm(): void {
+    if (this.exitConfirmTimer !== undefined) {
+      clearTimeout(this.exitConfirmTimer);
+      this.exitConfirmTimer = undefined;
+    }
+    this.exitConfirmAt = undefined;
+    if (this.exitConfirmStatusShown) {
+      this.exitConfirmStatusShown = false;
+      if (!this.commandBusy) this.clearCommandStatus();
+    }
+  }
+
+  private printFarewell(): void {
+    if (this.farewellPrinted) return;
+    this.farewellPrinted = true;
+    process.stdout.write(formatFarewell(this.sessionId) + "\n");
+  }
+
+  /**
    * Begin (or escalate) process shutdown. The first request drains
    * gracefully under a watchdog; while that drain is still pending, any
    * further request — a second Ctrl+C, another `/exit` — exits immediately.
@@ -897,6 +972,7 @@ export class TerminalShell {
    */
   requestShutdown(code = 0): void {
     if (this.hostFaultStopped) return;
+    this.clearExitConfirm();
     if (this.shutdownPromise === undefined) {
       this.armForceExitWatchdog(code);
       void this.shutdown().then(
@@ -952,6 +1028,7 @@ export class TerminalShell {
     bestEffort(() => this.selectionDialog.hide());
     bestEffort(() => this.uiRenderHost.dispose());
     if (this.started) bestEffort(() => this.tui.stop({ preserveScreen: this.tui instanceof TuiAltScreen }));
+    if (this.pendingUpdateHandoff === undefined) this.printFarewell();
     console.error(`cetas: ${reason} — exiting now`);
     this.exit(code);
   }
@@ -959,6 +1036,7 @@ export class TerminalShell {
   private deliverExit(code: number): void {
     if (this.exitDelivered) return;
     this.exitDelivered = true;
+    if (this.pendingUpdateHandoff === undefined) this.printFarewell();
     this.exit(code);
   }
 
@@ -1875,7 +1953,7 @@ export class TerminalShell {
       return { consume: true };
     }
     if (matchesKey(data, "ctrl+c")) {
-      this.requestShutdown(0);
+      this.requestExitInterrupt();
       return { consume: true };
     }
     // Interactive overlays must receive their own keyboard events; this
@@ -2170,7 +2248,10 @@ export class TerminalShell {
     sessions: () => this.openSessionsPicker(),
     rewind: () => this.openRewindPicker(),
     resume: () => this.runResumeCommand(),
-    exit: () => this.requestShutdown(0),
+    exit: () => {
+      this.clearExitConfirm();
+      this.requestShutdown(0);
+    },
     update: () => this.runUpdateCommand(),
     compact: (rawArgs) => this.runCompactCommand(rawArgs),
     manager: () => this.openManagerPicker(),
@@ -2203,6 +2284,7 @@ export class TerminalShell {
     quota: (args) => this.openQuotaOverlay(args),
     status: (rawArgs) => this.runStatusCommand(rawArgs),
     pi: (rawArgs) => this.runPiCommand(rawArgs),
+    experimental: () => this.openExperimentalPicker(),
     peer: (rawArgs) => this.runPeerCommand(rawArgs),
     board: (rawArgs) => this.runBoardEntrance(rawArgs),
     "board.stop": () => this.runBoardStop(),
@@ -2559,6 +2641,74 @@ export class TerminalShell {
     } catch (error: unknown) {
       lease.release();
       this.addTranscriptChild(errorNotice(`/manager failed: ${errorMessage(error)}`));
+    }
+  }
+
+  private async openExperimentalPicker(): Promise<void> {
+    if (this.operationBusy || this.commandBusy) {
+      this.addTranscriptChild(errorNotice("/experimental requires an idle application"));
+      return;
+    }
+    const supported = isFuwaboxPlatformSupported();
+    const enabled = await readExperimentalSandboxEnabled(this.home);
+    const lease = this.commandLock.lease("configuring experimental features");
+    try {
+      const items = !supported
+        ? [
+            {
+              value: "unsupported" as const,
+              label: "Fuwabox Sandbox (Unsupported on Windows)",
+              description: "Windows skips local Fuwabox sandboxing",
+            },
+          ]
+        : [
+            {
+              value: enabled ? ("disable" as const) : ("enable" as const),
+              label: enabled
+                ? "Disable Fuwabox Sandbox (Currently ON)"
+                : "Enable Fuwabox Sandbox (Currently OFF)",
+              description: "Saved to ~/.cetas/experimental.json",
+            },
+          ];
+      this.selectionDialog.open<"enable" | "disable" | "unsupported">({
+        title: "Experimental features",
+        items,
+        maxHeight: "50%",
+        onCancel: () => lease.release(),
+        onSelect: (choice) => {
+          void (async () => {
+            try {
+              if (choice === "unsupported") {
+                this.addTranscriptChild(
+                  systemNotice("Fuwabox Sandbox is not yet supported on Windows; skipped."),
+                );
+                return;
+              }
+              const nextEnabled = choice === "enable";
+              await setExperimentalSandboxEnabled(this.home, nextEnabled);
+              await this.requireApp().refreshSetup();
+              const envOverride = process.env.CETAS_SANDBOX?.trim();
+              const suffix = envOverride
+                ? ` (note: CETAS_SANDBOX=${envOverride} currently overrides this setting)`
+                : "";
+              this.addTranscriptChild(
+                systemNotice(
+                  `Fuwabox Sandbox ${nextEnabled ? "enabled" : "disabled"}${suffix}.`,
+                ),
+              );
+            } catch (error: unknown) {
+              this.addTranscriptChild(
+                errorNotice(`/experimental failed: ${errorMessage(error)}`),
+              );
+            } finally {
+              lease.release();
+            }
+          })();
+        },
+      });
+    } catch (error: unknown) {
+      lease.release();
+      this.addTranscriptChild(errorNotice(`/experimental failed: ${errorMessage(error)}`));
     }
   }
 
@@ -3663,6 +3813,7 @@ const LOCAL_SLASH_ROUTES: readonly SlashRoute[] = [
   { id: "skills", description: "Browse discovered agent skills by scope" },
   { id: "update", description: "Check for updates and install" },
   { id: "pi", description: "Manage pi packages (install/remove/list)" },
+  { id: "experimental", description: "Manage experimental features" },
   { id: "peer", description: "Review and release held peer mail" },
   { id: "board", description: "Open the live localhost Kanban dashboard" },
   { id: "board.stop", description: "Stop all local Board servers" },

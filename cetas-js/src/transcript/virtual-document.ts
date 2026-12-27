@@ -35,6 +35,8 @@ export class VirtualTranscriptDocument implements Component {
 
   attachCopy(copy: (text: string) => void | Promise<void>): void { this.onCopy = copy; }
 
+  hasPointerSelection(): boolean { return this.pointerAnchor !== undefined; }
+
   /** Character selection within one message; source-indexed across unmounted messages. */
   getSelectedSourceText(): string | undefined {
     const bounds = this.selectionBounds();
@@ -279,20 +281,80 @@ export class VirtualTranscriptDocument implements Component {
  * Wheel, scrollbar and non-left-button input remain pi-tui-owned.
  */
 export class TranscriptScrollView extends ScrollView {
+  private selectionAutoScrollTimer?: ReturnType<typeof setInterval>;
+  private selectionAutoScrollDirection = 0;
+  private selectionDragEvent?: TuiMouseEvent;
+
   constructor(private readonly transcriptDocument: VirtualTranscriptDocument) {
     super(transcriptDocument, { follow: "end", primary: true, scrollbar: "auto" });
   }
 
+  private viewportHeightFor(event: TuiMouseEvent): number {
+    return Math.max(1, Math.floor(this.viewportHeight || event.height || 1));
+  }
+
+  private clampViewportY(event: TuiMouseEvent): number {
+    return Math.max(0, Math.min(this.viewportHeightFor(event) - 1, Math.floor(event.y)));
+  }
+
+  private stopSelectionAutoScroll(): void {
+    if (this.selectionAutoScrollTimer !== undefined) {
+      clearInterval(this.selectionAutoScrollTimer);
+      this.selectionAutoScrollTimer = undefined;
+    }
+    this.selectionAutoScrollDirection = 0;
+    this.selectionDragEvent = undefined;
+  }
+
+  private updateSelectionAutoScroll(event: TuiMouseEvent): void {
+    const height = this.viewportHeightFor(event);
+    const direction = event.y <= 0 ? -1 : event.y >= height - 1 ? 1 : 0;
+    if (direction === 0) {
+      this.stopSelectionAutoScroll();
+      return;
+    }
+    this.selectionAutoScrollDirection = direction;
+    this.selectionDragEvent = event;
+    if (this.selectionAutoScrollTimer !== undefined) return;
+    this.selectionAutoScrollTimer = setInterval(() => this.autoScrollSelection(), 50);
+    (this.selectionAutoScrollTimer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  private autoScrollSelection(): void {
+    const direction = this.selectionAutoScrollDirection;
+    const event = this.selectionDragEvent;
+    if (!event || direction === 0 || !this.transcriptDocument.hasPointerSelection()) {
+      this.stopSelectionAutoScroll();
+      return;
+    }
+    const remaining = this.scrollBy(direction);
+    if (remaining === direction) {
+      this.stopSelectionAutoScroll();
+      return;
+    }
+    this.transcriptDocument.handleMouse({
+      ...event,
+      type: "drag",
+      y: this.clampViewportY(event) + this.scrollTop,
+    });
+  }
+
   override handleMouse(event: TuiMouseEvent): ReturnType<ScrollView["handleMouse"]> {
-    if (event.button !== "left" && !(event.type === "release" && event.button === "none")) return undefined;
+    if (event.button !== "left" && !(event.type === "release" && event.button === "none")) {
+      this.stopSelectionAutoScroll();
+      return undefined;
+    }
     if (event.type !== "press" && event.type !== "drag" &&
         event.type !== "release" && event.type !== "click") return undefined;
+    if (event.type !== "drag") this.stopSelectionAutoScroll();
     // ScrollView is viewport-relative; TranscriptDocument's height index is
-    // document-relative. This also handles regions not occupied by a child.
+    // document-relative. Clamp first so a pointer held outside the viewport
+    // selects the visible edge row rather than jumping into offscreen history.
     const forwarded = event.type === "click" ? undefined : this.transcriptDocument.handleMouse({
       ...event,
-      y: event.y + this.scrollTop,
+      y: this.clampViewportY(event) + this.scrollTop,
     });
+    if (event.type === "drag") this.updateSelectionAutoScroll(event);
     // ScrollView inherits Container.handleMouse(), whose return contract
     // includes a concrete target. Target *this* view, not the document:
     // pi-tui uses its origin to retarget subsequent capture drag/releases.

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TUI, TuiMainScreen, TuiAltScreen } from "@earendil-works/pi-tui";
 import {
+  formatFarewell,
   isAbortError,
   localSlashAutocompleteItems,
   matchLocalSlash,
@@ -21,6 +22,7 @@ import {
   statusRouteTarget,
   TerminalShell,
 } from "./terminal-shell.ts";
+import { t } from "../src/i18n/index.ts";
 import { closeWorkflowBoard } from "./workflow-board-server.ts";
 import {
   BOARD_ACTIVATION_NOTE,
@@ -1327,6 +1329,107 @@ describe("requestShutdown escalation", () => {
     } finally {
       captured.restore();
     }
+  });
+});
+
+describe("ctrl+c exit confirmation and farewell", () => {
+  function makeExitShell(): { shell: TerminalShell; exits: number[] } {
+    const terminal = {
+      write: () => {},
+      hideCursor: () => {},
+      showCursor: () => {},
+      clearScreen: () => {},
+      cursorTo: () => {},
+      getRows: () => 40,
+      getColumns: () => 120,
+    };
+    const tui = new TuiMainScreen(terminal as never);
+    const sessionsDir = mkdtempSync(join(tmpdir(), "cetas-shell-test-"));
+    const exits: number[] = [];
+    const shell = new TerminalShell({
+      tui,
+      cwd: "/tmp",
+      sessionsDir,
+      maxToolRounds: 8,
+      initialSessionId: "2026-09-01T00-00-00-000Z_deadbeef",
+      onExit: (code) => exits.push(code),
+    });
+    (shell as any).attachApplication({
+      listCommands: () => [],
+      cancelCurrentOperation: () => {},
+      shutdown: async () => {},
+    });
+    return { shell, exits };
+  }
+
+  function captureStdout(): { output: string[]; restore(): void } {
+    const output: string[] = [];
+    const original = process.stdout.write;
+    process.stdout.write = ((chunk: unknown) => {
+      output.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    return {
+      output,
+      restore: () => {
+        process.stdout.write = original;
+      },
+    };
+  }
+
+  async function waitForExit(exits: number[]): Promise<void> {
+    for (let i = 0; i < 100 && exits.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  test("ctrl+c needs a second press within the window and prints the session id", async () => {
+    const { shell, exits } = makeExitShell();
+    const captured = captureStdout();
+    try {
+      expect((shell as any).handleInput("\x03")).toEqual({ consume: true });
+      expect(exits).toEqual([]);
+      expect(typeof (shell as any).exitConfirmAt).toBe("number");
+      expect((shell as any).handleInput("\x03")).toEqual({ consume: true });
+      await waitForExit(exits);
+      expect(exits).toEqual([0]);
+      expect(captured.output.join("")).toContain("2026-09-01T00-00-00-000Z_deadbeef");
+    } finally {
+      captured.restore();
+      (shell as any).clearExitConfirm();
+    }
+  });
+
+  test("ctrl+c confirmation expires after its window", () => {
+    const { shell, exits } = makeExitShell();
+    try {
+      (shell as any).handleInput("\x03");
+      (shell as any).exitConfirmAt = Date.now() - 2_001;
+      (shell as any).handleInput("\x03");
+      expect(exits).toEqual([]);
+      expect((shell as any).exitConfirmAt).toBeGreaterThan(Date.now() - 2_000);
+    } finally {
+      (shell as any).clearExitConfirm();
+    }
+  });
+
+  test("/exit exits immediately and prints the session id", async () => {
+    const { shell, exits } = makeExitShell();
+    const captured = captureStdout();
+    try {
+      (shell as any).slashHandlers.exit("");
+      await waitForExit(exits);
+      expect(exits).toEqual([0]);
+      expect(captured.output.join("")).toContain("2026-09-01T00-00-00-000Z_deadbeef");
+    } finally {
+      captured.restore();
+    }
+  });
+
+  test("formatFarewell includes the session id or a localized fallback", () => {
+    expect(formatFarewell("session-9")).toContain("session-9");
+    expect(formatFarewell("")).toContain(t("exit.no_session"));
+    expect(formatFarewell("session-9")).not.toContain("{session}");
   });
 });
 
