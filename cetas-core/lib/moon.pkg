@@ -59,6 +59,12 @@ import {
 
 #cfg(target = "native")
 import {
+  "colmugx/fuwabox/runtime" @fuwabox_rt,
+  "moonbitlang/core/encoding/utf8",
+}
+
+#cfg(target = "native")
+import {
   "colmugx/posoco-ext-mcp" @mcp,
   "moonbitlang/core/async/fs",
 } for "wbtest"
@@ -75,6 +81,9 @@ options(
     "moonbitlang/core/async/fs",
   ],
   targets: {
+    "fuwabox_inprocess.native.mbt": [ "native" ],
+    "fuwabox_inprocess.nonnative.mbt": [ "js", "wasm" ],
+    "fuwabox_macos_live_wbtest.mbt": [ "native" ],
     "memory_port_e2e_wbtest.mbt": [ "native" ],
     "fs_session_agent_wbtest.mbt": [ "native" ],
   },

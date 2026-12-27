@@ -190,3 +190,106 @@ async test "resolve_cetas_shell_wrapper uses in-process macOS Seatbelt without h
       )
   }
 }
+
+///|
+async test "read_experimental_sandbox_enabled defaults true and respects false" {
+  let fs = FakeFs()
+  let home = "/home/demo"
+  assert_true(read_experimental_sandbox_enabled(fs, home))
+  fs.files["/home/demo/.cetas/experimental.json"] = "{\"bun_runtime\":true}"
+  assert_true(read_experimental_sandbox_enabled(fs, home))
+  fs.files["/home/demo/.cetas/experimental.json"] = "not json"
+  assert_true(read_experimental_sandbox_enabled(fs, home))
+  fs.files["/home/demo/.cetas/experimental.json"] = "{\"sandbox\":false}"
+  assert_false(read_experimental_sandbox_enabled(fs, home))
+  fs.files["/home/demo/.cetas/experimental.json"] = "{\"sandbox\":true}"
+  assert_true(read_experimental_sandbox_enabled(fs, home))
+}
+
+///|
+async test "resolve_cetas_shell_wrapper honors experimental.json sandbox false" {
+  let fs = FakeFs()
+  fs.files["/usr/bin/sandbox-exec"] = "stub"
+  fs.files["/usr/bin/env"] = "stub"
+  fs.files["/home/demo/.cetas/experimental.json"] = "{\"sandbox\":false}"
+  let ctx : HostContext = { fs, cwd: "/workspace/demo", home: "/home/demo", }
+  let auto_off = resolve_cetas_shell_wrapper_for_platform(
+    ctx~,
+    mode=None,
+    helper_exe=None,
+    is_windows=false,
+  )
+  assert_true(auto_off is None)
+  let explicit_on = resolve_cetas_shell_wrapper_for_platform(
+    ctx~,
+    mode=Some(@fuwabox_kit.Required),
+    helper_exe=None,
+    is_windows=false,
+  )
+  assert_true(explicit_on is Some(_))
+}
+
+///|
+test "InProcessLinuxFuwaboxWrapper compiles bwrap argv with conditional .git RO" {
+  let ws = match @workspace.WorkspacePolicy::checked(root="/workspace/demo") {
+    Ok(w) => w
+    Err(err) => fail(err)
+  }
+  let with_git = InProcessLinuxFuwaboxWrapper::new(
+    workspace=ws,
+    helper_exe="/usr/local/bin/cetas",
+    bwrap_path="/usr/bin/bwrap",
+    classify_path=fn(p) {
+      if p == "/workspace/demo" || p == "/workspace/demo/.git" || p == "/tmp" {
+        @fuwabox.PathTargetKind::Directory
+      } else if p == "/workspace/demo/.env" {
+        @fuwabox.PathTargetKind::File
+      } else {
+        @fuwabox.PathTargetKind::Missing
+      }
+    },
+  )
+  assert_eq(with_git.wrapper_name(), "fuwabox")
+  let spec = @bash.ShellCommandSpec::for_sh(
+    "echo ok",
+    cwd=Some("/workspace/demo/sub"),
+  )
+  match with_git.wrap_command(spec) {
+    Ok(wrapped) => {
+      assert_eq(wrapped.program, "/usr/bin/bwrap")
+      assert_eq(wrapped.cwd, None)
+      assert_true(
+        wrapped.args.length() > 0 && wrapped.args[0] != "/usr/bin/bwrap",
+      )
+      assert_true(wrapped.args.contains("--inner-exec"))
+      assert_true(wrapped.args.contains("/usr/local/bin/cetas"))
+      assert_true(wrapped.args.contains("/run/fuwabox/helper"))
+      assert_true(wrapped.args.contains("/workspace/demo/.git"))
+      assert_true(wrapped.args.contains("/workspace/demo/.env"))
+      assert_true(wrapped.args.contains("/workspace/demo/sub"))
+    }
+    Err(err) =>
+      fail("expected in-process linux wrap with .git to succeed: " + err)
+  }
+
+  let without_git = InProcessLinuxFuwaboxWrapper::new(
+    workspace=ws,
+    helper_exe="/usr/local/bin/cetas",
+    bwrap_path="/usr/bin/bwrap",
+    classify_path=fn(p) {
+      if p == "/workspace/demo" || p == "/tmp" {
+        @fuwabox.PathTargetKind::Directory
+      } else {
+        @fuwabox.PathTargetKind::Missing
+      }
+    },
+  )
+  match without_git.wrap_command(spec) {
+    Ok(wrapped) => assert_false(wrapped.args.contains("/workspace/demo/.git"))
+    Err(err) =>
+      fail("expected in-process linux wrap without .git to succeed: " + err)
+  }
+
+  let escaping = @bash.ShellCommandSpec::for_sh("pwd", cwd=Some("/etc"))
+  assert_true(with_git.wrap_command(escaping) is Err(_))
+}

@@ -211,6 +211,8 @@ pub async fn read_credential_backend(&@posoco-ext-workspace.WorkspaceFs, home~ :
 
 pub async fn read_credential_snapshot(&@ext-oauth.ProviderCredentialStore, Array[&@posoco-kit-provider.ProviderFactory], settings~ : Map[String, @json.Json], label? : String) -> ProviderCredentialSnapshot raise @error.CompositionError
 
+pub async fn read_experimental_sandbox_enabled(&@posoco-ext-workspace.WorkspaceFs, String) -> Bool noraise
+
 pub async fn read_magpie_host_settings(&@posoco-ext-workspace.WorkspaceFs, home~ : String, cred_store~ : &@ext-oauth.ProviderCredentialStore, manifest_id? : String, warn~ : async (String) -> Unit noraise) -> MagpieHostSettings? raise @error.CompositionError
 
 pub async fn read_model_list_cache(&@posoco-ext-workspace.WorkspaceFs, home~ : String) -> Result[Map[String, @json.Json], String] noraise
@@ -440,6 +442,21 @@ pub(all) struct HostContext {
   cwd : String
   home : String
 }
+
+pub struct InProcessLinuxFuwaboxWrapper {
+  workspace : @posoco-ext-workspace.WorkspacePolicy
+  helper_exe : String
+  bwrap_path : String
+  tmp_dir : String
+  network : @fuwabox.NetworkPolicy
+  env : Array[(String, String)]
+  extra_hidden_paths : Array[String]
+  classify_path : (String) -> @fuwabox.PathTargetKind
+}
+pub fn InProcessLinuxFuwaboxWrapper::new(workspace~ : @posoco-ext-workspace.WorkspacePolicy, helper_exe~ : String, bwrap_path? : String, tmp_dir? : String, network? : @fuwabox.NetworkPolicy, env? : Array[(String, String)], extra_hidden_paths? : Array[String], classify_path~ : (String) -> @fuwabox.PathTargetKind) -> Self
+pub fn InProcessLinuxFuwaboxWrapper::wrap_command(Self, @posoco-ext-bash.ShellCommandSpec) -> Result[@posoco-ext-bash.ShellCommandSpec, String]
+pub fn InProcessLinuxFuwaboxWrapper::wrapper_name(Self) -> String
+pub impl @posoco-ext-bash.ShellCommandWrapper for InProcessLinuxFuwaboxWrapper
 
 pub struct InProcessMacosFuwaboxWrapper {
   workspace : @posoco-ext-workspace.WorkspacePolicy

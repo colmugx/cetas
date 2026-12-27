@@ -282,9 +282,11 @@ jobs:
           mkdir -p stage
           cp "_build/native/release/build/colmugx/cetas-run/main/main.exe" "stage/cetas-run"
 
-      # Build fuwabox-helper directly from the mooncakes.io dependency
-      # (colmugx/fuwabox) on Unix only; Windows skips fuwabox (future: fuwapod).
-      - name: build and collect fuwabox-helper (unix)
+      # Build fuwabox-helper strictly as the platform sidecar for cetas-js npm
+      # publishing (Unix only; Windows skips local fuwabox). Native cetas,
+      # cetas-acp, and cetas-run compile colmugx/fuwabox in-process and do not
+      # ship or require an external fuwabox-helper binary.
+      - name: build and collect fuwabox-helper sidecar for cetas-js (unix)
         if: matrix.os != 'windows-latest'
         shell: bash
         run: |
@@ -296,7 +298,7 @@ jobs:
           cp "$fuwabox_dir/_build/native/release/build/helper/helper.exe" "stage/fuwabox-helper"
           chmod 0755 "stage/fuwabox-helper"
 
-      - name: probe smoke fuwabox-helper (unix)
+      - name: probe smoke fuwabox-helper sidecar (unix)
         if: matrix.os != 'windows-latest'
         working-directory: stage
         run: |
@@ -374,9 +376,10 @@ jobs:
           ./cetas acp --version
           ./cetas run --version
 
-      # Only the native cetas executable is ad-hoc signed on macOS.
-      # ACP and Run ship unsigned; Windows cetas signing happens in native-windows.
-      - name: ad-hoc sign macOS cetas and fuwabox-helper executables
+      # Native cetas and the cetas-js fuwabox-helper sidecar are ad-hoc signed
+      # on macOS. ACP and Run ship unsigned; Windows cetas signing happens in
+      # native-windows.
+      - name: ad-hoc sign macOS cetas and cetas-js fuwabox-helper sidecar
         if: matrix.os == 'macos-latest'
         shell: bash
         run: |

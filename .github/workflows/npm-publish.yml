@@ -3,9 +3,10 @@
 # Run this workflow from main and enter the release tag (e.g. cetas-v0.8.0).
 # The latest workflow publishes the immutable release asset and uses package
 # staging scripts checked out at that tag. It downloads the tag's
-# cetas-js-dist.tar.gz release asset, stages the single JS-only
-# @posoco/cetas package (Node.js >= 24, no platform payloads), validates the pack contents and version,
-# then publishes.
+# cetas-js-dist.tar.gz and Unix fuwabox-helper-*.tar.gz sidecar assets,
+# stages the @posoco/cetas package (Node.js >= 24, bundling dist/cetas.js plus
+# dist/native/{darwin-arm64,linux-x64}/fuwabox-helper), validates the pack
+# contents and version, then publishes.
 #
 # Re-running a failed publish is safe: a version already on the registry is
 # skipped, so no code commit is needed to retry.
@@ -66,8 +67,8 @@ jobs:
       - name: stage npm package
         run: python3 scripts/npm_stage.py --staging staging --out npm_out --version "${RELEASE_TAG#cetas-v}"
 
-      # npm pack is the exact content gate: only dist/cetas.js plus manifests
-      # may ship, and never a sourcemap.
+      # npm pack is the exact content gate: only dist/cetas.js, the Unix
+      # fuwabox-helper sidecars, and manifests may ship — never a sourcemap.
       - name: pack + content checks
         working-directory: npm_out/cetas
         run: |
