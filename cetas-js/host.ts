@@ -155,7 +155,7 @@ async function main(): Promise<void> {
   const app = composeApplication(config, sessionId);
   shell.attachApplication(app);
   stopSurface = (outputBroken) => shell.stopForHostFault(outputBroken);
-  process.on("SIGINT", () => shell.requestShutdown(0));
+  process.on("SIGINT", () => shell.requestExitInterrupt());
   process.on("SIGTERM", () => shell.requestShutdown(0));
   const snapshot = await shell.start();
   dispatchInitialCetasJsLaunch(shell as unknown as InitialLaunchTarget, cli, snapshot);
