@@ -18,7 +18,7 @@ func (m *model) attachmentTrayLines(theme components.Theme, w int) []string {
 	muted := func(s string) string { return theme.Role("muted", s) }
 	thumbs := make([]kittyImageLayout, 0, len(m.pendingImages))
 	for _, staged := range m.pendingImages {
-		if thumb, ok := m.kittyThumbs[staged.Data]; ok {
+		if thumb, ok := m.kittyThumbs[staged.Path]; ok {
 			thumbs = append(thumbs, thumb)
 		}
 	}

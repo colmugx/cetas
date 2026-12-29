@@ -1,9 +1,7 @@
 package tui
 
 import (
-	"encoding/base64"
 	"encoding/hex"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,12 +10,9 @@ import (
 	"strings"
 )
 
-// A workspace `@path` image mention rides the turn as an inline base64 Image
-// block while the text mention stays in the prompt; an empty paste with an
-// image on the system clipboard stages the same way. Oversize or unresolvable
-// attachments become warnings, never exceptions.
-
-const maxImageBytes = 5 * 1024 * 1024
+// A workspace `@path` image mention rides the turn as a file reference
+// ({media_type, path, offset, length}) with zero base64 inside the harness
+// command, so wire message size is independent of image size.
 
 var imageMentionExts = map[string]string{
 	".png":  "image/png",
@@ -28,11 +23,11 @@ var imageMentionExts = map[string]string{
 }
 
 type imageAttachment struct {
-	MediaType string `json:"media_type"`
-	Data      string `json:"data"`
-	// Label is display-only: file name or "clipboard".
-	Label string `json:"-"`
-	Bytes int    `json:"-"`
+	MediaType string
+	Path      string
+	Label     string
+	Bytes     int64
+	Temp      bool
 }
 
 var imageMentionPattern = regexp.MustCompile(`(?:^|\s)@([^\s@]+)`)
@@ -51,8 +46,8 @@ func findImageMentions(prompt string) []string {
 	return tokens
 }
 
-// A mention that does not resolve under the workspace only warns: the prompt
-// still goes out with its text mentions.
+// resolveImageMentions stats matching workspace files without loading or
+// base64-encoding their contents into memory or the command envelope.
 func resolveImageMentions(prompt, cwd string) (attachments []imageAttachment, warnings []string) {
 	seen := map[string]bool{}
 	for _, token := range findImageMentions(prompt) {
@@ -61,31 +56,56 @@ func resolveImageMentions(prompt, cwd string) (attachments []imageAttachment, wa
 		}
 		seen[token] = true
 		candidate := filepath.Join(cwd, filepath.FromSlash(token))
-		data, err := os.ReadFile(candidate)
-		if err != nil {
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() {
 			warnings = append(warnings, "@"+token+": no matching workspace image file; not attached")
-			continue
-		}
-		if len(data) > maxImageBytes {
-			warnings = append(warnings, fmt.Sprintf("@%s: %s exceeds the 5 MB attachment limit; not attached", token, formatImageBytes(len(data))))
 			continue
 		}
 		mediaType := imageMentionExts[strings.ToLower(filepath.Ext(token))]
 		attachments = append(attachments, imageAttachment{
 			MediaType: mediaType,
-			Data:      base64.StdEncoding.EncodeToString(data),
+			Path:      candidate,
 			Label:     token,
-			Bytes:     len(data),
+			Bytes:     info.Size(),
 		})
 	}
 	return attachments, warnings
 }
 
-func formatImageBytes(size int) string {
+func formatImageBytes(size int64) string {
 	if size >= 1024*1024 {
-		return fmt.Sprintf("%.1f MB", float64(size)/(1024*1024))
+		return formatMB(size)
 	}
-	return fmt.Sprintf("%d KB", max(1, size/1024))
+	kb := size / 1024
+	if kb < 1 {
+		kb = 1
+	}
+	return itoaInt(int(kb)) + " KB"
+}
+
+func formatMB(size int64) string {
+	tenths := (size * 10) / (1024 * 1024)
+	whole := tenths / 10
+	frac := tenths % 10
+	return itoaInt(int(whole)) + "." + itoaInt(int(frac)) + " MB"
+}
+
+func writeClipboardTempPNG(data []byte) (string, error) {
+	f, err := os.CreateTemp("", "cetas-clipboard-*.png")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
 }
 
 // Tests replace this probe. Terminals deliver a pasted image as an empty paste,
@@ -99,14 +119,19 @@ var readClipboardImage = func() (imageAttachment, bool) {
 		return imageAttachment{}, false
 	}
 	data := decodeAppleScriptPNG(string(out))
-	if len(data) == 0 || len(data) > maxImageBytes {
+	if len(data) == 0 {
+		return imageAttachment{}, false
+	}
+	tmpPath, err := writeClipboardTempPNG(data)
+	if err != nil {
 		return imageAttachment{}, false
 	}
 	return imageAttachment{
 		MediaType: "image/png",
-		Data:      base64.StdEncoding.EncodeToString(data),
+		Path:      tmpPath,
 		Label:     "clipboard.png",
-		Bytes:     len(data),
+		Bytes:     int64(len(data)),
+		Temp:      true,
 	}, true
 }
 
@@ -131,7 +156,6 @@ func decodeAppleScriptPNG(out string) []byte {
 	if err != nil {
 		return nil
 	}
-	// The PNG magic is the cheapest validity check.
 	if len(data) < 8 || string(data[:4]) != "\x89PNG" {
 		return nil
 	}
@@ -142,7 +166,7 @@ func (m *model) stageImageAttachments(attachments []imageAttachment) {
 	for _, attachment := range attachments {
 		duplicate := false
 		for _, existing := range m.pendingImages {
-			if existing.Label == attachment.Label {
+			if existing.Label == attachment.Label && existing.Path == attachment.Path {
 				duplicate = true
 				break
 			}
@@ -157,10 +181,14 @@ func (m *model) stageImageAttachments(attachments []imageAttachment) {
 	}
 }
 
-// The thumbnails are deleted too, so a cleared chip leaves no ghost behind.
 func (m *model) clearStagedImages() {
 	for _, thumb := range m.kittyThumbs {
 		m.pendingKitty = append(m.pendingKitty, kittyDeleteImage(thumb.id))
+	}
+	for _, att := range m.pendingImages {
+		if att.Temp && att.Path != "" {
+			_ = os.Remove(att.Path)
+		}
 	}
 	m.kittyThumbs = nil
 	m.pendingImages = nil
@@ -182,7 +210,7 @@ func pasteImagePath(content, cwd string) (string, bool) {
 		abs = filepath.Join(cwd, filepath.FromSlash(line))
 	}
 	info, err := os.Stat(abs)
-	if err != nil || info.IsDir() || info.Size() > maxImageBytes {
+	if err != nil || info.IsDir() {
 		return "", false
 	}
 	if rel, err := filepath.Rel(cwd, abs); err == nil && !strings.HasPrefix(rel, "..") {
@@ -197,7 +225,7 @@ func (m *model) stagedImageSummary() string {
 	}
 	labels := make([]string, 0, len(m.pendingImages))
 	for _, attachment := range m.pendingImages {
-		labels = append(labels, fmt.Sprintf("🖼 %s (%s)", attachment.Label, formatImageBytes(attachment.Bytes)))
+		labels = append(labels, "🖼 "+attachment.Label+" ("+formatImageBytes(attachment.Bytes)+")")
 	}
 	return strings.Join(labels, " ") + " — Enter sends, Esc clears"
 }

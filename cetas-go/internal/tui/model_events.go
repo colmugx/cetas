@@ -99,9 +99,14 @@ func (m *model) submitEditor() tea.Cmd {
 	m.refreshTranscript()
 	args := map[string]any{"prompt": value, "session_id": m.session}
 	if len(attachments) > 0 {
-		wire := make([]map[string]string, 0, len(attachments))
+		wire := make([]map[string]any, 0, len(attachments))
 		for _, attachment := range attachments {
-			wire = append(wire, map[string]string{"media_type": attachment.MediaType, "data": attachment.Data})
+			wire = append(wire, map[string]any{
+				"media_type": attachment.MediaType,
+				"path":       attachment.Path,
+				"offset":     0,
+				"length":     attachment.Bytes,
+			})
 		}
 		args["images"] = wire
 	}

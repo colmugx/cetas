@@ -50,18 +50,31 @@ func kittyDiacritics(n int) string {
 	return b.String()
 }
 
-func pngDimensions(data string) (width, height int, ok bool) {
-	raw, err := base64.StdEncoding.DecodeString(data)
-	if err != nil || len(raw) < 24 {
+func pngDimensions(raw []byte) (width, height int, ok bool) {
+	if len(raw) < 24 {
 		return 0, 0, false
 	}
-	// Signature and length, then "IHDR", then big-endian width/height.
 	if string(raw[12:16]) != "IHDR" {
 		return 0, 0, false
 	}
 	return int(uint32(raw[16])<<24 | uint32(raw[17])<<16 | uint32(raw[18])<<8 | uint32(raw[19])),
 		int(uint32(raw[20])<<24 | uint32(raw[21])<<16 | uint32(raw[22])<<8 | uint32(raw[23])),
 		true
+}
+
+func readAttachmentPNG(attachment imageAttachment) (raw []byte, b64 string, width, height int, ok bool) {
+	if attachment.Path == "" {
+		return nil, "", 0, 0, false
+	}
+	raw, err := os.ReadFile(attachment.Path)
+	if err != nil {
+		return nil, "", 0, 0, false
+	}
+	width, height, ok = pngDimensions(raw)
+	if !ok {
+		return nil, "", 0, 0, false
+	}
+	return raw, base64.StdEncoding.EncodeToString(raw), width, height, true
 }
 
 // Cell aspect is assumed 1:2 (w:h); rows are capped so one image never owns the
@@ -161,24 +174,24 @@ func kittyDeleteImage(id int) string {
 // both a tray chip and, after submit, a transcript block, and each presentation
 // owns its geometry.
 func (m *model) stageKittyThumb(attachment imageAttachment) (kittyImageLayout, bool) {
-	if !kittySupported() || attachment.MediaType != "image/png" {
-		return kittyImageLayout{}, false
-	}
-	imgWidth, imgHeight, ok := pngDimensions(attachment.Data)
-	if !ok {
-		return kittyImageLayout{}, false
-	}
-	cols, rows := kittyThumbLayout(imgWidth, imgHeight, trayThumbCols, trayThumbRows)
-	if cols == 0 {
+	if !kittySupported() || attachment.MediaType != "image/png" || attachment.Path == "" {
 		return kittyImageLayout{}, false
 	}
 	if m.kittyThumbs == nil {
 		m.kittyThumbs = map[string]kittyImageLayout{}
 	}
-	if existing, seen := m.kittyThumbs[attachment.Data]; seen {
+	if existing, seen := m.kittyThumbs[attachment.Path]; seen {
 		return existing, true
 	}
 	if len(m.kittyThumbs) >= kittyMaxImages {
+		return kittyImageLayout{}, false
+	}
+	_, b64, imgWidth, imgHeight, ok := readAttachmentPNG(attachment)
+	if !ok {
+		return kittyImageLayout{}, false
+	}
+	cols, rows := kittyThumbLayout(imgWidth, imgHeight, trayThumbCols, trayThumbRows)
+	if cols == 0 {
 		return kittyImageLayout{}, false
 	}
 	m.nextKittyID++
@@ -188,32 +201,32 @@ func (m *model) stageKittyThumb(attachment imageAttachment) (kittyImageLayout, b
 		cols:      cols,
 		rows:      rows,
 		fallback:  attachment.Label,
-		transmits: kittyTransmit(id, attachment.Data) + kittyVirtualPlacement(id, cols, rows),
+		transmits: kittyTransmit(id, b64) + kittyVirtualPlacement(id, cols, rows),
 	}
-	m.kittyThumbs[attachment.Data] = layout
+	m.kittyThumbs[attachment.Path] = layout
 	return layout, true
 }
 
 // Unsupported terminals or non-PNG media degrade to the fallback chip line.
 func (m *model) stageKittyImage(attachment imageAttachment, availableCols int) (kittyImageLayout, bool) {
-	if !kittySupported() || attachment.MediaType != "image/png" {
-		return kittyImageLayout{}, false
-	}
-	imgWidth, imgHeight, ok := pngDimensions(attachment.Data)
-	if !ok {
-		return kittyImageLayout{}, false
-	}
-	cols, rows := kittyCellLayout(imgWidth, imgHeight, availableCols)
-	if cols == 0 {
+	if !kittySupported() || attachment.MediaType != "image/png" || attachment.Path == "" {
 		return kittyImageLayout{}, false
 	}
 	if m.kittyImages == nil {
 		m.kittyImages = map[string]kittyImageLayout{}
 	}
-	if existing, seen := m.kittyImages[attachment.Data]; seen {
+	if existing, seen := m.kittyImages[attachment.Path]; seen {
 		return existing, true
 	}
 	if len(m.kittyImages) >= kittyMaxImages {
+		return kittyImageLayout{}, false
+	}
+	_, b64, imgWidth, imgHeight, ok := readAttachmentPNG(attachment)
+	if !ok {
+		return kittyImageLayout{}, false
+	}
+	cols, rows := kittyCellLayout(imgWidth, imgHeight, availableCols)
+	if cols == 0 {
 		return kittyImageLayout{}, false
 	}
 	m.nextKittyID++
@@ -223,8 +236,8 @@ func (m *model) stageKittyImage(attachment imageAttachment, availableCols int) (
 		cols:      cols,
 		rows:      rows,
 		fallback:  fmt.Sprintf("🖼 %s (%s)", attachment.Label, formatImageBytes(attachment.Bytes)),
-		transmits: kittyTransmit(id, attachment.Data) + kittyVirtualPlacement(id, cols, rows),
+		transmits: kittyTransmit(id, b64) + kittyVirtualPlacement(id, cols, rows),
 	}
-	m.kittyImages[attachment.Data] = layout
+	m.kittyImages[attachment.Path] = layout
 	return layout, true
 }

@@ -390,18 +390,39 @@ async fn harness_dispatch(
     "turn_start" =>
       match harness_required(args, "prompt") {
         Ok(prompt) => {
-          // Optional inline images: [{media_type, data(base64)}], the same
-          // wire form the JS host's images_json carries.
+          // Externalized image references: [{media_type, path, offset, length}]
+          // so image bytes never travel base64-encoded inside a harness command.
           let images : Array[@posoco.Content] = []
           if args is Json::Object(fields) &&
             fields.get("images") is Some(Json::Array(items)) {
             for item in items {
               guard item is Json::Object(entry) &&
                 entry.get("media_type") is Some(Json::String(media_type)) &&
-                entry.get("data") is Some(Json::String(data)) else {
+                entry.get("path") is Some(Json::String(img_path)) else {
                 continue
               }
-              images.push(@posoco.Content::Image(media_type~, data~))
+              if !@xfs.path_exists(img_path) {
+                continue
+              }
+              let bytes = @xfs.read_file_to_bytes(img_path) catch {
+                _ => continue
+              }
+              let offset = match entry.get("offset") {
+                Some(Json::Number(n, ..)) if n >= 0.0 => n.to_int()
+                _ => 0
+              }
+              let length = match entry.get("length") {
+                Some(Json::Number(n, ..)) if n > 0.0 => n.to_int()
+                _ => bytes.length() - offset
+              }
+              if offset >= 0 && offset + length <= bytes.length() && length > 0 {
+                images.push(
+                  @posoco.Content::Image(
+                    media_type~,
+                    data=@base64.encode(bytes[offset:offset + length]),
+                  ),
+                )
+              }
             }
           }
           if prompt.trim().is_empty() && images.is_empty() {

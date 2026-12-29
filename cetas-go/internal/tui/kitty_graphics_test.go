@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +10,7 @@ import (
 )
 
 // pngFixture builds a minimal PNG header with the given IHDR dimensions.
-func pngFixture(t *testing.T, width, height uint32) string {
+func pngFixture(t *testing.T, width, height uint32) []byte {
 	t.Helper()
 	png := []byte("\x89PNG\r\n\x1a\n")
 	png = append(png, 0, 0, 0, 13)
@@ -21,7 +20,7 @@ func pngFixture(t *testing.T, width, height uint32) string {
 		byte(height>>24), byte(height>>16), byte(height>>8), byte(height),
 		8, 6, 0, 0, 0)
 	png = append(png, make([]byte, 64)...)
-	return base64.StdEncoding.EncodeToString(png)
+	return png
 }
 
 func TestPNGDimensions(t *testing.T) {
@@ -29,7 +28,7 @@ func TestPNGDimensions(t *testing.T) {
 	if !ok || w != 1920 || h != 1080 {
 		t.Fatalf("dimensions: %d %d %v", w, h, ok)
 	}
-	if _, _, ok := pngDimensions(base64.StdEncoding.EncodeToString([]byte("not a png at all"))); ok {
+	if _, _, ok := pngDimensions([]byte("not a png at all")); ok {
 		t.Fatal("non-PNG accepted")
 	}
 }
@@ -69,8 +68,17 @@ func TestKittyTransmitChunking(t *testing.T) {
 func TestStageKittyImageRegistersAndDedupes(t *testing.T) {
 	t.Setenv("CETAS_NATIVE_DISABLE_IMAGE_DISPLAY", "")
 	t.Setenv("TERM", "xterm-ghostty")
+	dir := t.TempDir()
+	goodPath := filepath.Join(dir, "shot.png")
+	badPath := filepath.Join(dir, "bad.png")
+	if err := writeRawFile(dir, "shot.png", pngFixture(t, 800, 600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badPath, []byte("not-a-png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	m := newModel()
-	attachment := imageAttachment{MediaType: "image/png", Data: pngFixture(t, 800, 600), Label: "shot.png", Bytes: 100}
+	attachment := imageAttachment{MediaType: "image/png", Path: goodPath, Label: "shot.png", Bytes: 100}
 	first, ok := m.stageKittyImage(attachment, 100)
 	if !ok || first.id != 1 {
 		t.Fatalf("first stage: %#v ok=%v", first, ok)
@@ -80,13 +88,12 @@ func TestStageKittyImageRegistersAndDedupes(t *testing.T) {
 	}
 	again, ok := m.stageKittyImage(attachment, 100)
 	if !ok || again.id != first.id {
-		t.Fatal("identical payload must reuse the id")
+		t.Fatal("identical path must reuse the id")
 	}
-	// Non-PNG or broken payloads never register.
-	if _, ok := m.stageKittyImage(imageAttachment{MediaType: "image/jpeg", Data: "x"}, 100); ok {
+	if _, ok := m.stageKittyImage(imageAttachment{MediaType: "image/jpeg", Path: goodPath}, 100); ok {
 		t.Fatal("jpeg must fall back")
 	}
-	if _, ok := m.stageKittyImage(imageAttachment{MediaType: "image/png", Data: "!!!"}, 100); ok {
+	if _, ok := m.stageKittyImage(imageAttachment{MediaType: "image/png", Path: badPath}, 100); ok {
 		t.Fatal("broken png must fall back")
 	}
 }
@@ -139,10 +146,6 @@ func TestSubmitEmitsImageBlockAndTransmit(t *testing.T) {
 	}
 }
 
-func writeRawFile(dir, name, base64Content string) error {
-	data, err := base64.StdEncoding.DecodeString(base64Content)
-	if err != nil {
-		return err
-	}
+func writeRawFile(dir, name string, data []byte) error {
 	return os.WriteFile(filepath.Join(dir, name), data, 0o644)
 }

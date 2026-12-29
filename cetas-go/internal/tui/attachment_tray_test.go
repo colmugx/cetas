@@ -21,9 +21,15 @@ func trayModel(t *testing.T) *model {
 }
 
 func TestAttachmentTrayRendersPlaceholdersAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shot.png")
+	if err := writeRawFile(dir, "shot.png", pngFixture(t, 32, 16)); err != nil {
+		t.Fatal(err)
+	}
+	att := imageAttachment{MediaType: "image/png", Path: path, Label: "shot.png", Bytes: 4096}
 	m := trayModel(t)
 	withKittySupport(t, func() {
-		m.stageImageAttachments([]imageAttachment{{MediaType: "image/png", Data: pngFixture(t, 32, 16), Label: "shot.png", Bytes: 4096}})
+		m.stageImageAttachments([]imageAttachment{att})
 		if len(m.kittyThumbs) != 1 {
 			t.Fatalf("thumbnail not staged: %d", len(m.kittyThumbs))
 		}
@@ -42,7 +48,7 @@ func TestAttachmentTrayRendersPlaceholdersAndFallback(t *testing.T) {
 
 	m2 := trayModel(t)
 	withoutKittySupport(t, func() {
-		m2.stageImageAttachments([]imageAttachment{{MediaType: "image/png", Data: pngFixture(t, 32, 16), Label: "shot.png", Bytes: 4096}})
+		m2.stageImageAttachments([]imageAttachment{att})
 		lines := m2.attachmentTrayLines(m2.theme(), 80)
 		if len(lines) != 1 {
 			t.Fatalf("fallback tray height %d, want 1", len(lines))
@@ -54,9 +60,14 @@ func TestAttachmentTrayRendersPlaceholdersAndFallback(t *testing.T) {
 }
 
 func TestClearStagedImagesDeletesThumbnailImages(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shot.png")
+	if err := writeRawFile(dir, "shot.png", pngFixture(t, 32, 16)); err != nil {
+		t.Fatal(err)
+	}
 	m := trayModel(t)
 	withKittySupport(t, func() {
-		m.stageImageAttachments([]imageAttachment{{MediaType: "image/png", Data: pngFixture(t, 32, 16), Label: "shot.png", Bytes: 4096}})
+		m.stageImageAttachments([]imageAttachment{{MediaType: "image/png", Path: path, Label: "shot.png", Bytes: 4096}})
 		var thumb kittyImageLayout
 		for _, layout := range m.kittyThumbs {
 			thumb = layout
