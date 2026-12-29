@@ -131,6 +131,8 @@ pub fn debug_wire_path(String, String) -> String
 
 pub fn default_agent_config(max_tool_rounds? : Int32?, max_tool_depth? : Int32?, system_prompt? : String?, memory_inbound_timeout_ms? : Int32?) -> @posoco.AgentConfig
 
+pub fn default_sandbox_hidden_paths(String) -> Array[String]
+
 pub fn deferred_tool_hints() -> Map[String, String]
 
 pub fn effective_child_mode(@posoco-ext-permission.PermissionMode, @posoco-ext-permission.PermissionMode) -> @posoco-ext-permission.PermissionMode
@@ -242,6 +244,8 @@ pub async fn run_prompt(@posoco.Agent, String, String, images? : Array[@kernel.C
 pub async fn run_provider_login_flow(home~ : String, provider~ : String, &@posoco-ext-workspace.WorkspaceFs, &@ext-oauth.AuthInteraction, &@ext-oauth.AuthPromptInteraction, () -> String raise @error.CommandError, note? : async (String) -> Unit noraise) -> Unit raise @error.CommandError
 
 pub async fn run_resume(@posoco.Agent, String) -> String raise @error.AgentError
+
+pub fn sandbox_env_from_host() -> Array[(String, String)]
 
 pub fn sessions_dir(String) -> String
 
@@ -450,10 +454,10 @@ pub struct InProcessLinuxFuwaboxWrapper {
   tmp_dir : String
   network : @fuwabox.NetworkPolicy
   env : Array[(String, String)]
-  extra_hidden_paths : Array[String]
+  hidden_paths : Array[String]
   classify_path : (String) -> @fuwabox.PathTargetKind
 }
-pub fn InProcessLinuxFuwaboxWrapper::new(workspace~ : @posoco-ext-workspace.WorkspacePolicy, helper_exe~ : String, bwrap_path? : String, tmp_dir? : String, network? : @fuwabox.NetworkPolicy, env? : Array[(String, String)], extra_hidden_paths? : Array[String], classify_path~ : (String) -> @fuwabox.PathTargetKind) -> Self
+pub fn InProcessLinuxFuwaboxWrapper::new(workspace~ : @posoco-ext-workspace.WorkspacePolicy, helper_exe~ : String, home? : String, bwrap_path? : String, tmp_dir? : String, network? : @fuwabox.NetworkPolicy, env? : Array[(String, String)], extra_hidden_paths? : Array[String], classify_path~ : (String) -> @fuwabox.PathTargetKind) -> Self
 pub fn InProcessLinuxFuwaboxWrapper::wrap_command(Self, @posoco-ext-bash.ShellCommandSpec) -> Result[@posoco-ext-bash.ShellCommandSpec, String]
 pub fn InProcessLinuxFuwaboxWrapper::wrapper_name(Self) -> String
 pub impl @posoco-ext-bash.ShellCommandWrapper for InProcessLinuxFuwaboxWrapper
@@ -465,9 +469,9 @@ pub struct InProcessMacosFuwaboxWrapper {
   tmp_dir : String
   network : @fuwabox.NetworkPolicy
   env : Array[(String, String)]
-  extra_hidden_paths : Array[String]
+  hidden_paths : Array[String]
 }
-pub fn InProcessMacosFuwaboxWrapper::new(workspace~ : @posoco-ext-workspace.WorkspacePolicy, sandbox_exec_path? : String, env_bin_path? : String, tmp_dir? : String, network? : @fuwabox.NetworkPolicy, env? : Array[(String, String)], extra_hidden_paths? : Array[String]) -> Self
+pub fn InProcessMacosFuwaboxWrapper::new(workspace~ : @posoco-ext-workspace.WorkspacePolicy, home? : String, sandbox_exec_path? : String, env_bin_path? : String, tmp_dir? : String, network? : @fuwabox.NetworkPolicy, env? : Array[(String, String)], extra_hidden_paths? : Array[String]) -> Self
 pub fn InProcessMacosFuwaboxWrapper::wrap_command(Self, @posoco-ext-bash.ShellCommandSpec) -> Result[@posoco-ext-bash.ShellCommandSpec, String]
 pub fn InProcessMacosFuwaboxWrapper::wrapper_name(Self) -> String
 pub impl @posoco-ext-bash.ShellCommandWrapper for InProcessMacosFuwaboxWrapper

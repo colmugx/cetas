@@ -93,15 +93,10 @@ async fn resolve_cetas_shell_wrapper_for_platform(
   let resolved_mode = match mode {
     Some(m) => m
     None =>
-      match @env.get_env_vars().get("CETAS_SANDBOX") {
-        Some(raw) if !raw.trim().is_empty() =>
-          @fuwabox_kit.parse_sandbox_mode(Some(raw))
-        _ =>
-          if read_experimental_sandbox_enabled(ctx.fs, ctx.home) {
-            @fuwabox_kit.Auto
-          } else {
-            @fuwabox_kit.Disabled
-          }
+      if read_experimental_sandbox_enabled(ctx.fs, ctx.home) {
+        @fuwabox_kit.Auto
+      } else {
+        @fuwabox_kit.Disabled
       }
   }
   if resolved_mode == @fuwabox_kit.Disabled {
@@ -147,7 +142,7 @@ async fn resolve_cetas_shell_wrapper_for_platform(
   if explicit_helper is None {
     if has_inprocess_macos_seatbelt(ctx.fs) {
       return Some(
-        InProcessMacosFuwaboxWrapper::new(workspace~)
+        InProcessMacosFuwaboxWrapper::new(workspace~, home=ctx.home)
         as &@bash.ShellCommandWrapper,
       )
     }
@@ -164,7 +159,7 @@ async fn resolve_cetas_shell_wrapper_for_platform(
     workspace~,
     mode=resolved_mode,
     helper_exe=effective_helper,
-    env=[("PATH", default_cetas_sandbox_path_env)],
+    env=sandbox_env_from_host(),
   ) catch {
     err =>
       match resolved_mode {
@@ -180,8 +175,9 @@ async fn resolve_cetas_shell_wrapper_for_platform(
 
 ///|
 /// Resolve a fail-closed Fuwabox command wrapper for Cetas `bash` execution.
-/// Controlled by `mode` (or `CETAS_SANDBOX` env var: `auto` | `required` | `off`)
-/// and `helper_exe` (or `FUWABOX_HELPER` env var, sibling binary, or `PATH`).
+/// Controlled by `mode` (defaults to the `~/.cetas/experimental.json` sandbox
+/// switch) and `helper_exe` (or `FUWABOX_HELPER` env var, sibling binary, or
+/// `PATH`).
 pub async fn resolve_cetas_shell_wrapper(
   ctx~ : HostContext,
   mode~ : @fuwabox_kit.FuwaboxSandboxMode? = None,

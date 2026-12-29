@@ -105,6 +105,7 @@ async fn try_inprocess_linux_fuwabox(
     InProcessLinuxFuwaboxWrapper::new(
       workspace~,
       helper_exe~,
+      home=ctx.home,
       bwrap_path~,
       classify_path=native_classify_path,
     )

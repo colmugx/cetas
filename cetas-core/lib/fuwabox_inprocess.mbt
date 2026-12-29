@@ -13,7 +13,90 @@ let default_macos_sandbox_exec_path : String = "/usr/bin/sandbox-exec"
 let default_unix_env_path : String = "/usr/bin/env"
 
 ///|
-let default_cetas_sandbox_path_env : String = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+/// Credential-bearing environment variable names never cross into the sandbox.
+fn sandbox_env_key_is_secret(name : String) -> Bool {
+  let upper = StringBuilder()
+  for ch in name {
+    if ch >= 'a' && ch <= 'z' {
+      upper.write_char((ch.to_int() - 32).unsafe_to_char())
+    } else {
+      upper.write_char(ch)
+    }
+  }
+  let key = upper.to_string()
+  for
+    needle in [
+      "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "AUTH",
+      "COOKIE", "SESSION", "PRIVATE",
+    ] {
+    if key.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Host environment for sandboxed commands: the user's real `PATH`, `HOME`,
+/// `TMPDIR`, and toolchain variables are preserved so builds behave like the
+/// user's terminal, while credential-bearing keys are dropped.
+pub fn sandbox_env_from_host() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for name, value in @env.get_env_vars() {
+    if !sandbox_env_key_is_secret(name) {
+      out.push((name, value))
+    }
+  }
+  out
+}
+
+///|
+fn sandbox_env_value(env : Array[(String, String)], name : String) -> String? {
+  for pair in env {
+    if pair.0 == name {
+      return Some(pair.1)
+    }
+  }
+  None
+}
+
+///|
+/// Locations holding private keys, cloud credentials, or agent tokens. The
+/// sandbox reads broadly, so these are denied explicitly.
+pub fn default_sandbox_hidden_paths(home : String) -> Array[String] {
+  let trimmed = home.trim().to_owned()
+  if trimmed.is_empty() || !trimmed.has_prefix("/") || trimmed == "/" {
+    return []
+  }
+  let base = if trimmed.has_suffix("/") && trimmed.length() > 1 {
+    trimmed[:trimmed.length() - 1].to_owned()
+  } else {
+    trimmed
+  }
+  let rels : Array[String] = [
+    ".ssh", ".aws", ".azure", ".boto", ".gnupg", ".kube", ".s3cfg", ".terraform.d",
+    ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".vault-token", ".password-store",
+    ".cetas", ".codex/auth.json", ".claude/.credentials.json", ".gemini/oauth_creds.json",
+    ".moon/credentials.json", ".cargo/credentials", ".cargo/credentials.toml", ".docker/config.json",
+    ".config/gcloud", ".config/gh", ".config/git/credentials", ".config/hub", ".config/op",
+    ".local/share/keyrings", "Library/Keychains",
+  ]
+  let out : Array[String] = []
+  for rel in rels {
+    out.push(base + "/" + rel)
+  }
+  out
+}
+
+///|
+fn trim_trailing_slash(path : String) -> String {
+  let trimmed = path.trim().to_owned()
+  if trimmed.has_suffix("/") && trimmed.length() > 1 {
+    trimmed[:trimmed.length() - 1].to_owned()
+  } else {
+    trimmed
+  }
+}
 
 ///|
 fn clean_abs_sandbox_path(path : String) -> Result[String, String] {
@@ -65,19 +148,27 @@ pub struct InProcessMacosFuwaboxWrapper {
   tmp_dir : String
   network : @fuwabox.NetworkPolicy
   env : Array[(String, String)]
-  extra_hidden_paths : Array[String]
+  hidden_paths : Array[String]
 }
 
 ///|
 pub fn InProcessMacosFuwaboxWrapper::new(
   workspace~ : @workspace.WorkspacePolicy,
+  home~ : String = "",
   sandbox_exec_path~ : String = default_macos_sandbox_exec_path,
   env_bin_path~ : String = default_unix_env_path,
   tmp_dir~ : String = "/tmp",
   network~ : @fuwabox.NetworkPolicy = @fuwabox.NetworkPolicy::Deny,
-  env~ : Array[(String, String)] = [("PATH", default_cetas_sandbox_path_env)],
+  env~ : Array[(String, String)] = sandbox_env_from_host(),
   extra_hidden_paths~ : Array[String] = [],
 ) -> InProcessMacosFuwaboxWrapper {
+  let hidden : Array[String] = []
+  for path in default_sandbox_hidden_paths(home) {
+    hidden.push(path)
+  }
+  for path in extra_hidden_paths {
+    hidden.push(path)
+  }
   {
     workspace,
     sandbox_exec_path,
@@ -85,7 +176,7 @@ pub fn InProcessMacosFuwaboxWrapper::new(
     tmp_dir,
     network,
     env,
-    extra_hidden_paths,
+    hidden_paths: hidden,
   }
 }
 
@@ -117,12 +208,37 @@ pub impl @bash.ShellCommandWrapper for InProcessMacosFuwaboxWrapper with fn wrap
   for pair in self.env {
     env_entries.push({ name: pair.0, value: pair.1, })
   }
+  // Broad read baseline: `/` is readable and executable, then explicit roots
+  // re-open writes and sensitive paths are denied last (Seatbelt is
+  // last-match-wins).
+  let rules : Array[@fuwabox.PathRule] = [
+    { path: "/", access: ReadOnly, },
+    { path: "/dev/null", access: ReadWrite, },
+    { path: "/dev/zero", access: ReadWrite, },
+    { path: "/dev/tty", access: ReadWrite, },
+    { path: root, access: ReadWrite, },
+    { path: root + "/.git", access: ReadOnly, },
+    { path: root + "/.env", access: Hidden, },
+    { path: root + "/.env.local", access: Hidden, },
+    { path: self.tmp_dir, access: ReadWrite, },
+  ]
+  match sandbox_env_value(self.env, "TMPDIR") {
+    Some(raw) => {
+      let dir = trim_trailing_slash(raw)
+      if dir != self.tmp_dir && dir.has_prefix("/") && dir.length() > 1 {
+        rules.push({ path: dir, access: ReadWrite, })
+      }
+    }
+    None => ()
+  }
+  for hidden in self.hidden_paths {
+    let trimmed = hidden.trim().to_owned()
+    if !trimmed.is_empty() {
+      rules.push({ path: trimmed, access: Hidden, })
+    }
+  }
   let policy : @fuwabox.CapabilityPolicy = {
-    filesystem: @fuwabox.FileSystemPolicy::coding_agent_preset(
-      root,
-      self.tmp_dir,
-      extra_hidden=self.extra_hidden_paths,
-    ),
+    filesystem: { baseline_read_only: false, rules, },
     network: self.network,
     environment: { inherit_host: false, entries: env_entries, },
     process: @fuwabox.ProcessPolicy::default(),
@@ -194,7 +310,7 @@ pub struct InProcessLinuxFuwaboxWrapper {
   tmp_dir : String
   network : @fuwabox.NetworkPolicy
   env : Array[(String, String)]
-  extra_hidden_paths : Array[String]
+  hidden_paths : Array[String]
   classify_path : (String) -> @fuwabox.PathTargetKind
 }
 
@@ -202,13 +318,21 @@ pub struct InProcessLinuxFuwaboxWrapper {
 pub fn InProcessLinuxFuwaboxWrapper::new(
   workspace~ : @workspace.WorkspacePolicy,
   helper_exe~ : String,
+  home~ : String = "",
   bwrap_path~ : String = "/usr/bin/bwrap",
   tmp_dir~ : String = "/tmp",
   network~ : @fuwabox.NetworkPolicy = @fuwabox.NetworkPolicy::Deny,
-  env~ : Array[(String, String)] = [("PATH", default_cetas_sandbox_path_env)],
+  env~ : Array[(String, String)] = sandbox_env_from_host(),
   extra_hidden_paths~ : Array[String] = [],
   classify_path~ : (String) -> @fuwabox.PathTargetKind,
 ) -> InProcessLinuxFuwaboxWrapper {
+  let hidden : Array[String] = []
+  for path in default_sandbox_hidden_paths(home) {
+    hidden.push(path)
+  }
+  for path in extra_hidden_paths {
+    hidden.push(path)
+  }
   {
     workspace,
     helper_exe,
@@ -216,7 +340,7 @@ pub fn InProcessLinuxFuwaboxWrapper::new(
     tmp_dir,
     network,
     env,
-    extra_hidden_paths,
+    hidden_paths: hidden,
     classify_path,
   }
 }
@@ -289,7 +413,24 @@ pub impl @bash.ShellCommandWrapper for InProcessLinuxFuwaboxWrapper with fn wrap
     access: ReadWrite,
     target_kind: (self.classify_path)(self.tmp_dir),
   })
-  for hidden in self.extra_hidden_paths {
+  match sandbox_env_value(self.env, "TMPDIR") {
+    Some(raw) => {
+      let dir = trim_trailing_slash(raw)
+      if dir != self.tmp_dir && dir.has_prefix("/") && dir.length() > 1 {
+        let kind = (self.classify_path)(dir)
+        if kind != @fuwabox.PathTargetKind::Missing {
+          rules.push({ path: dir, access: ReadWrite, })
+          resolved_rules.push({
+            path: dir,
+            access: ReadWrite,
+            target_kind: kind,
+          })
+        }
+      }
+    }
+    None => ()
+  }
+  for hidden in self.hidden_paths {
     let trimmed = hidden.trim().to_owned()
     if !trimmed.is_empty() {
       rules.push({ path: trimmed, access: Hidden, })

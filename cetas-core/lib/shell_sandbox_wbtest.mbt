@@ -115,12 +115,26 @@ async test "resolve_sibling_fuwabox_helper finds binary next to argv0" {
 }
 
 ///|
-test "InProcessMacosFuwaboxWrapper compiles clean env + sandbox-exec SBPL" {
+fn find_arg(args : Array[String], needle : String) -> Int32? {
+  for i, arg in args {
+    if arg == needle {
+      return Some(i)
+    }
+  }
+  None
+}
+
+///|
+test "InProcessMacosFuwaboxWrapper compiles broad-read env + sandbox-exec SBPL" {
   let ws = match @workspace.WorkspacePolicy::checked(root="/workspace/demo") {
     Ok(w) => w
     Err(err) => fail(err)
   }
-  let wrapper = InProcessMacosFuwaboxWrapper::new(workspace=ws)
+  let wrapper = InProcessMacosFuwaboxWrapper::new(
+    workspace=ws,
+    home="/home/demo",
+    env=[("PATH", "/usr/bin:/bin"), ("HOME", "/home/demo")],
+  )
   assert_eq(wrapper.wrapper_name(), "fuwabox")
   let spec = @bash.ShellCommandSpec::for_sh(
     "echo ok",
@@ -131,22 +145,54 @@ test "InProcessMacosFuwaboxWrapper compiles clean env + sandbox-exec SBPL" {
       assert_eq(wrapped.program, "/usr/bin/env")
       assert_eq(wrapped.cwd, Some("/workspace/demo/sub"))
       assert_eq(wrapped.args[0], "-i")
-      assert_true(wrapped.args[1].has_prefix("PATH=/opt/homebrew/bin:"))
-      assert_eq(wrapped.args[2], "/usr/bin/sandbox-exec")
-      assert_eq(wrapped.args[3], "-p")
-      let sbpl = wrapped.args[4]
+      assert_true(wrapped.args.contains("PATH=/usr/bin:/bin"))
+      assert_true(wrapped.args.contains("HOME=/home/demo"))
+      let exec_idx = match find_arg(wrapped.args, "/usr/bin/sandbox-exec") {
+        Some(i) => i
+        None => fail("expected sandbox-exec in wrapped args")
+      }
+      assert_eq(wrapped.args[exec_idx + 1], "-p")
+      let sbpl = wrapped.args[exec_idx + 2]
       assert_true(sbpl.contains("(allow process-exec)"))
       assert_true(sbpl.contains("(deny network*)"))
+      assert_true(
+        sbpl.contains("(allow file-read* file-map-executable (subpath \"/\"))"),
+      )
+      assert_true(sbpl.contains("(deny file-write* (subpath \"/\"))"))
       assert_true(sbpl.contains("/workspace/demo/.git"))
       assert_true(sbpl.contains("/workspace/demo/.env"))
       assert_true(sbpl.contains("/workspace/demo/.env.local"))
-      assert_eq(wrapped.args[5], "--")
-      assert_eq(wrapped.args[6], "/bin/sh")
-      assert_eq(wrapped.args[7], "-c")
-      assert_eq(wrapped.args[8], "echo ok")
+      assert_true(sbpl.contains("/home/demo/.ssh"))
+      assert_true(sbpl.contains("/home/demo/.aws"))
+      assert_eq(wrapped.args[exec_idx + 3], "--")
+      assert_eq(wrapped.args[exec_idx + 4], "/bin/sh")
+      assert_eq(wrapped.args[exec_idx + 5], "-c")
+      assert_eq(wrapped.args[exec_idx + 6], "echo ok")
     }
     Err(err) => fail("expected in-process macos wrap to succeed: " + err)
   }
+}
+
+///|
+test "sandbox_env_key_is_secret drops credential-bearing names" {
+  assert_true(sandbox_env_key_is_secret("OPENAI_API_KEY"))
+  assert_true(sandbox_env_key_is_secret("ANTHROPIC_AUTH_TOKEN"))
+  assert_true(sandbox_env_key_is_secret("SSH_AUTH_SOCK"))
+  assert_true(sandbox_env_key_is_secret("my_secret_value"))
+  assert_false(sandbox_env_key_is_secret("PATH"))
+  assert_false(sandbox_env_key_is_secret("HOME"))
+  assert_false(sandbox_env_key_is_secret("TMPDIR"))
+}
+
+///|
+test "default_sandbox_hidden_paths covers key and credential locations" {
+  let paths = default_sandbox_hidden_paths("/home/demo/")
+  assert_true(paths.contains("/home/demo/.ssh"))
+  assert_true(paths.contains("/home/demo/.aws"))
+  assert_true(paths.contains("/home/demo/.gnupg"))
+  assert_true(paths.contains("/home/demo/.cetas"))
+  assert_true(paths.contains("/home/demo/.moon/credentials.json"))
+  assert_eq(default_sandbox_hidden_paths("").length(), 0)
 }
 
 ///|
@@ -179,7 +225,7 @@ async test "resolve_cetas_shell_wrapper uses in-process macOS Seatbelt without h
       match w.wrap_command(spec) {
         Ok(wrapped) => {
           assert_eq(wrapped.program, "/usr/bin/env")
-          assert_eq(wrapped.args[2], "/usr/bin/sandbox-exec")
+          assert_true(wrapped.args.contains("/usr/bin/sandbox-exec"))
         }
         Err(err) => fail("expected in-process macOS wrap to succeed: " + err)
       }
